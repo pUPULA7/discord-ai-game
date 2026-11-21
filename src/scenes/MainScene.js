@@ -48,6 +48,16 @@ const ENEMY_SPEED = 70; // px/秒
 const ENEMY_SPAWN_INTERVAL = 1500; // ミリ秒
 const ENEMY_MAX = 8;
 const ENEMY_COLOR = 0x8e44ad;
+// 敵の種類（r: 半径 / speed: px/秒 / hp: ビーム何発でたおれるか / weight: 出やすさ）
+const ENEMY_TYPES = {
+  normal: { name: 'トゲトゲ', r: ENEMY_RADIUS, speed: ENEMY_SPEED, hp: 1, weight: 45, color: ENEMY_COLOR },
+  speedy: { name: 'ビュンビュン', r: 12, speed: 135, hp: 1, weight: 22, color: 0xffa300 },
+  tank: { name: 'ゴツゴツ', r: 23, speed: 42, hp: 3, weight: 15, color: 0x5f8f3a },
+  slime: { name: 'ぷるぷるスライム', r: 17, speed: 58, hp: 1, weight: 18, color: 0xff77a8 },
+  mini: { name: 'ミニスライム', r: 10, speed: 100, hp: 1, weight: 0, color: 0xffb3d1 },
+};
+const ENEMY_SPAWN_KEYS = Object.keys(ENEMY_TYPES).filter((k) => ENEMY_TYPES[k].weight > 0);
+const SLIME_SPLIT_COUNT = 2; // スライムをたおすと出てくるミニスライムの数
 
 // アイテム（敵を倒すとドロップ。拾うと一定時間ビームが変化する。何種類でも重ねがけできる）
 const ITEM_DROP_CHANCE = 0.35; // ドロップする確率
@@ -107,7 +117,7 @@ const ORBIT_COUNT = 2;
 const ORBIT_SPEED = 0.006; // ラジアン/ミリ秒
 const ORBIT_SIZE = 8;
 const MAGNET_SPEED = 320; // 磁石で吸い寄せられるアイテムの速さ（px/秒）
-const HURT_DISTANCE = ENEMY_RADIUS + 18; // 敵とこれより近いと「触れている」（痛そうな顔になる）
+const HURT_MARGIN = 18; // 敵の半径 + これより近いと「触れている」（痛そうな顔になる。ふつうの敵は 34 px）
 // にじ色弾の色（pixelfx のパレット。色相を 12 段階で回す）
 const RAINBOW_STEPS = 12;
 const EXPLODE_PALETTE = ['#1f0b10', '#4a1118', '#8c1d1c', '#cc3a1a', '#f2701f', '#ffae35', '#ffe27a', '#fff8d6'];
@@ -548,7 +558,7 @@ export class MainScene extends Phaser.Scene {
     face.y = 2 + (vy > 0 ? 1.5 : vy < 0 ? -1.5 : 0);
     // 敵に触れている間は痛そうな顔 + ぷるぷる震える
     const touching = this.enemies.filter((e) => !e.dead
-      && Phaser.Math.Distance.Between(e.x, e.y, player.rect.x, player.rect.y) < HURT_DISTANCE);
+      && Phaser.Math.Distance.Between(e.x, e.y, player.rect.x, player.rect.y) < e.r + HURT_MARGIN);
     if (touching.length && !player.down) this.damagePlayer(player, touching, time);
     const hurt = player.down || touching.length > 0;
     this.setHurtFace(player.cute, hurt);
@@ -858,7 +868,7 @@ export class MainScene extends Phaser.Scene {
     const bx = x + Math.cos(ang) * seg;
     const by = y + Math.sin(ang) * seg;
     const hit = this.enemies.find((enemy) => !enemy.dead
-      && distToSegment(enemy.x, enemy.y, ax, ay, bx, by) < ENEMY_RADIUS + reach);
+      && distToSegment(enemy.x, enemy.y, ax, ay, bx, by) < enemy.r + reach);
     if (hit) {
       this.beamHit(beam, hit, x, y, ang);
       if (!o.pierce) {
@@ -877,7 +887,9 @@ export class MainScene extends Phaser.Scene {
     const ey = enemy.y;
     // 当たったところにドット絵の火花（hit-spark。原点は足元なので少し下にずらす）
     this.pfx.play(hitSpark, ex, ey + 40, { palette: beam.palette, flip: Math.cos(ang) < 0, seed: Phaser.Math.Between(1, 99999) });
-    this.defeatEnemy(enemy, owner);
+    // かたい敵（ゴツゴツ）は何発か当てないとたおれない
+    if (enemy.hp > 1) this.hurtEnemy(enemy);
+    else this.defeatEnemy(enemy, owner);
     if (o.explode) this.explodeAt(ex, ey, owner);
     if (o.chain) this.chainFrom(ex, ey, owner);
     if (o.freeze) this.freezeAround(ex, ey);
@@ -892,7 +904,7 @@ export class MainScene extends Phaser.Scene {
     this.pfx.play(plasmaExplosion, x, y, {
       palette: EXPLODE_PALETTE, accent: EXPLODE_ACCENT, seed: Phaser.Math.Between(1, 99999),
     });
-    this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) < EXPLODE_RADIUS + ENEMY_RADIUS)
+    this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) < EXPLODE_RADIUS + e.r)
       .forEach((e) => this.defeatEnemy(e, owner));
   }
 
@@ -925,7 +937,7 @@ export class MainScene extends Phaser.Scene {
     this.pfx.play(snowflakeBurst, x, y + 60, { seed: Phaser.Math.Between(1, 99999) });
     const until = this.time.now + FREEZE_TIME;
     this.enemies.forEach((e) => {
-      if (!e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) < FREEZE_RADIUS + ENEMY_RADIUS) {
+      if (!e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) < FREEZE_RADIUS + e.r) {
         e.frozenUntil = until;
         e.ice.setVisible(true);
       }
@@ -954,52 +966,134 @@ export class MainScene extends Phaser.Scene {
         const a = time * ORBIT_SPEED + (Math.PI * 2 * i) / ORBIT_COUNT;
         s.setPosition(p.rect.x + Math.cos(a) * ORBIT_RADIUS, p.rect.y + Math.sin(a) * ORBIT_RADIUS);
         s.fx.move(s.x, s.y, a + Math.PI / 2); // 回る向きに尾を引く
-        this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(s.x, s.y, e.x, e.y) < ENEMY_RADIUS + ORBIT_SIZE)
+        this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(s.x, s.y, e.x, e.y) < e.r + ORBIT_SIZE)
           .forEach((e) => this.defeatEnemy(e, p));
       });
     });
   }
 
-  // 敵を 1 体、画面のランダムな端から出す（むらさきのトゲトゲおばけ）
-  spawnEnemy() {
+  // 出てくる敵の種類を出やすさ（weight）で決める
+  rollEnemyType() {
+    const total = ENEMY_SPAWN_KEYS.reduce((sum, k) => sum + ENEMY_TYPES[k].weight, 0);
+    let r = Math.random() * total;
+    for (const k of ENEMY_SPAWN_KEYS) {
+      r -= ENEMY_TYPES[k].weight;
+      if (r < 0) return k;
+    }
+    return 'normal';
+  }
+
+  // 敵を 1 体出す。位置を省略すると画面のランダムな端から（種類も省略するとランダム）
+  spawnEnemy(type = this.rollEnemyType(), px = null, py = null) {
+    const t = ENEMY_TYPES[type];
+    const R = t.r;
     const { width, height } = this.scale;
-    const m = ENEMY_RADIUS + 4;
-    const side = Phaser.Math.Between(0, 3);
-    const x = side === 0 ? -m : side === 1 ? width + m : Phaser.Math.Between(0, width);
-    const y = side === 2 ? -m : side === 3 ? height + m : Phaser.Math.Between(0, height);
+    let x = px;
+    let y = py;
+    if (x === null) {
+      const m = R + 4;
+      const side = Phaser.Math.Between(0, 3);
+      x = side === 0 ? -m : side === 1 ? width + m : Phaser.Math.Between(0, width);
+      y = side === 2 ? -m : side === 3 ? height + m : Phaser.Math.Between(0, height);
+    }
 
     const outline = 0x1d1d33;
-    const spikes = this.add.star(0, 0, 8, ENEMY_RADIUS - 2, ENEMY_RADIUS + 5, 0x5b2c83).setStrokeStyle(2, outline);
-    const body = this.add.circle(0, 0, ENEMY_RADIUS, ENEMY_COLOR).setStrokeStyle(2, outline);
-    const eyeL = this.add.ellipse(-6, -2, 7, 9, 0xffffff);
-    const eyeR = this.add.ellipse(6, -2, 7, 9, 0xffffff);
-    const pupilL = this.add.circle(-5, -1, 2.2, 0xff004d);
-    const pupilR = this.add.circle(5, -1, 2.2, 0xff004d);
-    // つり上がったまゆ毛
-    const brows = this.add.graphics();
-    brows.lineStyle(2, outline, 1);
-    brows.lineBetween(-10, -9, -3, -6);
-    brows.lineBetween(10, -9, 3, -6);
+    const parts = [];
+    let spikes = null;
+    let spin = 0;
+    let pupilBase;
+    let hpDots = null;
     const mouth = this.add.graphics();
     mouth.lineStyle(2, outline, 1);
-    mouth.beginPath();
-    mouth.moveTo(-5, 8);
-    mouth.lineTo(-2, 6);
-    mouth.lineTo(1, 8);
-    mouth.lineTo(4, 6);
-    mouth.strokePath();
+    const brows = this.add.graphics();
+    brows.lineStyle(2, outline, 1);
+    if (type === 'normal') {
+      // むらさきのトゲトゲおばけ（いままでの敵）
+      spikes = this.add.star(0, 0, 8, R - 2, R + 5, 0x5b2c83).setStrokeStyle(2, outline);
+      spin = 0.09;
+      parts.push(spikes, this.add.circle(0, 0, R, t.color).setStrokeStyle(2, outline));
+      parts.push(this.add.ellipse(-6, -2, 7, 9, 0xffffff), this.add.ellipse(6, -2, 7, 9, 0xffffff));
+      pupilBase = [[-6, -2], [6, -2]];
+      brows.lineBetween(-10, -9, -3, -6);
+      brows.lineBetween(10, -9, 3, -6);
+      mouth.beginPath(); mouth.moveTo(-5, 8); mouth.lineTo(-2, 6); mouth.lineTo(1, 8); mouth.lineTo(4, 6); mouth.strokePath();
+    } else if (type === 'speedy') {
+      // ビュンビュン：小さくて速いオレンジのトゲ玉（トゲが速く回る・ひとつ目）
+      spikes = this.add.star(0, 0, 5, R - 2, R + 6, 0xff004d).setStrokeStyle(2, outline);
+      spin = 0.4;
+      parts.push(spikes, this.add.circle(0, 0, R, t.color).setStrokeStyle(2, outline));
+      parts.push(this.add.ellipse(0, -1, 10, 10, 0xffffff));
+      pupilBase = [[0, -1]];
+      brows.lineBetween(-6, -8, 6, -5);
+      mouth.lineBetween(-3, 6, 3, 6);
+    } else if (type === 'tank') {
+      // ゴツゴツ：大きくておそい岩のかたまり（3 発でたおれる）
+      const pts = [[-R, -6], [-14, -R], [4, -R - 2], [R, -10], [R + 1, 8], [10, R], [-10, R - 1], [-R - 1, 8]]
+        .map(([px1, py1]) => new Phaser.Math.Vector2(px1, py1));
+      const rock = this.add.graphics();
+      rock.fillStyle(t.color, 1);
+      rock.fillPoints(pts, true);
+      rock.lineStyle(3, outline, 1);
+      rock.strokePoints(pts, true);
+      parts.push(rock);
+      const crack = this.add.graphics();
+      crack.lineStyle(2, 0x3b5a24, 1);
+      crack.lineBetween(-14, 6, -6, 12); crack.lineBetween(10, -14, 15, -6);
+      parts.push(crack);
+      parts.push(this.add.rectangle(-7, -3, 9, 7, 0xffffff), this.add.rectangle(7, -3, 9, 7, 0xffffff));
+      pupilBase = [[-7, -3], [7, -3]];
+      brows.lineStyle(4, outline, 1);
+      brows.lineBetween(-13, -10, -2, -8);
+      brows.lineBetween(13, -10, 2, -8);
+      mouth.lineBetween(-7, 10, 7, 10);
+      // のこり体力のつぶ（頭の上）
+      hpDots = Array.from({ length: t.hp }, (_, i) => this.add.circle((i - (t.hp - 1) / 2) * 9, -R - 9, 3, 0xff004d)
+        .setStrokeStyle(1, 0xffffff));
+    } else {
+      // ぷるぷるスライム / ミニスライム（スライムはたおすと 2 匹のミニスライムに分かれる）
+      const body = this.add.ellipse(0, 2, R * 2.1, R * 1.8, t.color).setStrokeStyle(2, outline);
+      const shine = this.add.ellipse(-R * 0.4, -R * 0.35, R * 0.5, R * 0.3, 0xffffff, 0.7);
+      parts.push(body, shine);
+      const s = R / 17;
+      parts.push(this.add.circle(-5 * s, 0, 3.5 * s, 0xffffff), this.add.circle(5 * s, 0, 3.5 * s, 0xffffff));
+      pupilBase = [[-5 * s, 0], [5 * s, 0]];
+      mouth.beginPath(); mouth.arc(0, 5 * s, 3 * s, 0.2, Math.PI - 0.2); mouth.strokePath();
+    }
+    const pupils = pupilBase.map(([px0, py0]) => this.add.circle(px0, py0, type === 'mini' ? 1.6 : 2.2, 0xff004d));
+    parts.push(...pupils, brows, mouth);
+    if (hpDots) parts.push(...hpDots);
     // こおり弾で凍ったときの氷（ふだんは非表示）
-    const ice = this.add.circle(0, 0, ENEMY_RADIUS + 5, 0xbfefff, 0.55)
-      .setStrokeStyle(2, 0xffffff).setVisible(false);
+    const ice = this.add.circle(0, 0, R + 5, 0xbfefff, 0.55).setStrokeStyle(2, 0xffffff).setVisible(false);
+    parts.push(ice);
 
-    const enemy = this.add.container(x, y, [spikes, body, eyeL, eyeR, pupilL, pupilR, brows, mouth, ice]).setDepth(8);
+    const enemy = this.add.container(x, y, parts).setDepth(8);
+    enemy.type = type;
+    enemy.r = R;
+    enemy.speed = t.speed;
+    enemy.color = t.color;
+    enemy.hp = t.hp;
+    enemy.hpDots = hpDots;
     enemy.spikes = spikes;
-    enemy.pupils = [pupilL, pupilR];
+    enemy.spin = spin;
+    enemy.pupils = pupils;
+    enemy.pupilBase = pupilBase;
     enemy.ice = ice;
     enemy.frozenUntil = 0;
     enemy.wobble = Math.random() * Math.PI * 2;
     enemy.dead = false;
     this.enemies.push(enemy);
+    if (px !== null) this.tweens.add({ targets: enemy, scale: { from: 0.3, to: 1 }, duration: 180, ease: 'Back.Out' });
+    return enemy;
+  }
+
+  // かたい敵にビームが当たった（体力が 1 減る。白く光って少しのけぞる）
+  hurtEnemy(enemy) {
+    enemy.hp -= 1;
+    if (enemy.hpDots) enemy.hpDots.forEach((d, i) => d.setFillStyle(i < enemy.hp ? 0xff004d : 0x444444));
+    const flash = this.add.circle(0, 0, enemy.r + 2, 0xffffff, 0.8);
+    enemy.add(flash);
+    this.tweens.add({ targets: flash, alpha: 0, duration: 140, onComplete: () => flash.destroy() });
+    this.tweens.add({ targets: enemy, angle: { from: Phaser.Math.Between(-12, 12), to: 0 }, duration: 160 });
   }
 
   // 敵をやっつける（ポンッとはじけて消える）
@@ -1018,9 +1112,16 @@ export class MainScene extends Phaser.Scene {
       if (Math.random() < HEAL_ITEM_CHANCE) this.spawnItem(enemy.x, enemy.y, 'heal', this.rollHealAmount());
       else this.spawnItem(enemy.x, enemy.y, Phaser.Utils.Array.GetRandom(ITEM_KEYS));
     }
+    // スライムはミニスライムに分かれる（必殺技でたおしたときは分かれない）
+    if (enemy.type === 'slime' && !enemy.bySpecial && !this.gameOver && !this.areaChanging) {
+      for (let i = 0; i < SLIME_SPLIT_COUNT; i += 1) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnEnemy('mini', enemy.x + Math.cos(a) * 14, enemy.y + Math.sin(a) * 14);
+      }
+    }
     for (let i = 0; i < 8; i += 1) {
       const a = (Math.PI * 2 * i) / 8;
-      const dot = this.add.circle(enemy.x, enemy.y, 4, i % 2 ? ENEMY_COLOR : 0xffffff).setDepth(9);
+      const dot = this.add.circle(enemy.x, enemy.y, 4, i % 2 ? enemy.color : 0xffffff).setDepth(9);
       this.tweens.add({
         targets: dot,
         x: enemy.x + Math.cos(a) * 30,
@@ -1059,16 +1160,17 @@ export class MainScene extends Phaser.Scene {
         + Math.sin(time * 0.003 + enemy.wobble) * 0.6;
       // くっつきすぎないよう、プレイヤーの近くでは止まる
       if (best > PLAYER_SIZE) {
-        enemy.x += Math.cos(angle) * ENEMY_SPEED * delta / 1000;
-        enemy.y += Math.sin(angle) * ENEMY_SPEED * delta / 1000;
+        enemy.x += Math.cos(angle) * enemy.speed * delta / 1000;
+        enemy.y += Math.sin(angle) * enemy.speed * delta / 1000;
       }
-      enemy.spikes.angle += delta * 0.09;
-      enemy.scaleY = 1 + Math.sin(time * 0.008 + enemy.wobble) * 0.06;
+      if (enemy.spikes) enemy.spikes.angle += delta * enemy.spin;
+      const squish = enemy.type === 'slime' || enemy.type === 'mini' ? 0.14 : 0.06;
+      enemy.scaleY = 1 + Math.sin(time * 0.008 + enemy.wobble) * squish;
+      if (squish > 0.1) enemy.scaleX = 1 - Math.sin(time * 0.008 + enemy.wobble) * squish * 0.6;
       // 目でプレイヤーをにらむ
       const ex = Math.cos(angle) * 1.5;
       const ey = Math.sin(angle) * 1.5;
-      enemy.pupils[0].setPosition(-6 + ex, -2 + ey);
-      enemy.pupils[1].setPosition(6 + ex, -2 + ey);
+      enemy.pupils.forEach((pu, i) => pu.setPosition(enemy.pupilBase[i][0] + ex, enemy.pupilBase[i][1] + ey));
     });
   }
 
@@ -2010,7 +2112,7 @@ export class MainScene extends Phaser.Scene {
     const deg = Phaser.Math.RadToDeg(angle);
     [-1, 1].forEach((side) => {
       const start = side < 0 ? deg + 180 : deg;
-      const halfArc = this.add.arc(e.x, e.y, ENEMY_RADIUS, start, start + 180, false, ENEMY_COLOR)
+      const halfArc = this.add.arc(e.x, e.y, e.r, start, start + 180, false, e.color)
         .setStrokeStyle(2, 0x1d1d33).setDepth(9);
       const nx = Math.cos(angle + (Math.PI / 2) * side);
       const ny = Math.sin(angle + (Math.PI / 2) * side);
