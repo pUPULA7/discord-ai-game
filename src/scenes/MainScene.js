@@ -11,6 +11,10 @@ import * as zapHit from 'pixelfx/fx/lightning/zap-hit';
 import * as snowflakeBurst from 'pixelfx/fx/ice/snowflake-burst';
 import * as swordSlash from 'pixelfx/fx/melee/sword-slash';
 import * as doubleSlash from 'pixelfx/fx/melee/double-slash';
+import * as groundSlam from 'pixelfx/fx/impacts/ground-slam';
+import * as frostNova from 'pixelfx/fx/ice/frost-nova';
+import * as cartoonPow from 'pixelfx/fx/explosions/cartoon-pow';
+import { buildCuteCharacter, getCharacter, CHARACTER_IDS } from '../characters.js';
 import {
   START_AREA, WORLD_COLS, WORLD_ROWS, areaAt, ensureAreaTexture,
 } from './world.js';
@@ -142,8 +146,6 @@ const GAUGE_W = 150;
 const GAUGE_H = 12;
 
 // オリジナルスキル「にゃんこ流星群」（C キー / 2P は H キー / スマホは「スキル」ボタン。クールタイムあり）
-const SKILL_NAME = 'にゃんこ流星群';
-const SKILL_COOLDOWN = 6000; // 使ってから次に使えるまで（ミリ秒）
 const SKILL_RANGE = 340; // 流れ星で狙う敵の範囲（プレイヤーからの距離 px）
 const SKILL_TARGETS = 5; // 狙う敵の最大数
 const SKILL_MIN_STRIKES = 3; // 敵が少なくても最低この数の流れ星を落とす
@@ -151,6 +153,19 @@ const SKILL_RADIUS = 80; // 流れ星 1 つが敵をたおす範囲（半径 px�
 const SKILL_STRIKE_GAP = 170; // 流れ星どうしの間隔（ミリ秒）
 const SKILL_LAND_DELAY = 480; // 流れ星のエフェクト開始から着弾まで（ミリ秒）
 const SKILL_BUTTON = { x: 710, y: 320 };
+
+// キャラごとのスキル（キャラとクールタイムは src/characters.js）
+const HOP_TIME = 460; // うさぎ：ジャンプして着地するまで（ミリ秒）
+const HOP_HEIGHT = 70; // うさぎ：ジャンプの高さ（見た目 px）
+const HOP_RADIUS = 150; // うさぎ：着地の衝撃波で敵をたおす範囲
+const HOP_PUSH_RADIUS = 260; // うさぎ：この範囲の残った敵は押し返す
+const DASH_TIME = 240; // いぬ：突進する時間（ミリ秒）
+const DASH_SPEED = 1100; // いぬ：突進の速さ（px/秒）
+const DASH_HIT = 34; // いぬ：突進中に触れた敵をたおす距離（+ 敵の半径）
+const DASH_POW_RADIUS = 80; // いぬ：突進の最後の「WAN!」でたおす範囲
+const BLIZZARD_RADIUS = 130; // ペンギン：まわりの敵をたおす範囲
+const BLIZZARD_FREEZE = 4000; // ペンギン：画面の残りの敵を凍らせる時間（ミリ秒）
+const SKILL_GUARD = 300; // スキルの動きの間（+ この時間）はダメージを受けない
 
 // マップ移動（画面の端から出るととなりのエリアへ）
 const AREA_FADE_TIME = 160; // 暗転の時間（ミリ秒）
@@ -179,6 +194,9 @@ export class MainScene extends Phaser.Scene {
   // TitleScene から { endless: true } が来たら「時間無制限モード」
   init(data) {
     this.endless = !!(data && data.endless);
+    // TitleScene でえらんだキャラ（[1P, 2P]）。無ければ 1P = ねこ、2P = うさぎ
+    const chars = data && Array.isArray(data.chars) ? data.chars : [];
+    this.charIds = [0, 1].map((i) => (CHARACTER_IDS.includes(chars[i]) ? chars[i] : CHARACTER_IDS[i]));
   }
 
   create() {
@@ -408,6 +426,11 @@ export class MainScene extends Phaser.Scene {
       score: 0,
       special: 0, // 必殺ゲージ（0〜SPECIAL_MAX）
       skillReadyAt: 0, // この時刻からスキルが使える（クールタイム）
+      char: getCharacter(this.charIds[index]), // えらんだキャラ（スキルが違う）
+      guardUntil: 0, // スキルの動きの間はダメージを受けない（点滅はしない）
+      dashUntil: 0, // いぬの突進中
+      dashDir: null,
+      hopOffset: 0, // うさぎのジャンプの高さ（見た目だけ）
       moveX: 0, // 今押している移動の向き（エリア移動の判定用）
       moveY: 0,
       hp: PLAYER_MAX_HP, // 体力（0 でダウン）
@@ -417,7 +440,7 @@ export class MainScene extends Phaser.Scene {
       powers: {}, // 持っているアイテム効果 { 種類: 効果が切れる時刻 }（重ねがけ可。テストで付けたものは Infinity）
       sats: null, // えいせいの玉
     };
-    player.cute = this.createCuteCharacter(x, y, PLAYER_COLORS[colorIndex]);
+    player.cute = this.createCuteCharacter(x, y, PLAYER_COLORS[colorIndex], player.char.id);
     // 2 人で遊んでいるときに見分けられるよう頭の上に「1P」「2P」を出す
     player.label = this.add.text(x, y - 34, `${index + 1}P`, {
       fontFamily: 'sans-serif',
@@ -444,78 +467,9 @@ export class MainScene extends Phaser.Scene {
     return p2;
   }
 
-  // 可愛いキャラの見た目を作る（耳・まるい体・キラキラの目・ほっぺ・にっこり口）
-  createCuteCharacter(x, y, color) {
-    const outline = 0x1d1d33;
-    const c = this.add.container(x, y).setDepth(10);
-
-    // 足元の影
-    const shadow = this.add.ellipse(0, 19, 30, 8, 0x000000, 0.25);
-    // ねこみみ（体と同じ色）
-    const earL = this.add.triangle(-10, -12, -7, 6, 7, 6, -3, -8, color).setStrokeStyle(2, outline);
-    const earR = this.add.triangle(10, -12, -7, 6, 7, 6, 3, -8, color).setStrokeStyle(2, outline);
-    const earInL = this.add.triangle(-10, -11, -3, 4, 3, 4, -1.5, -3, 0xff9ebb);
-    const earInR = this.add.triangle(10, -11, -3, 4, 3, 4, 1.5, -3, 0xff9ebb);
-    // まるい体
-    const body = this.add.circle(0, 0, 18, color).setStrokeStyle(2, outline);
-    // 体のツヤ
-    const shine = this.add.ellipse(-8, -9, 8, 5, 0xffffff, 0.55).setAngle(-30);
-
-    // 顔（目・ほっぺ・口）はまとめて動かせるように別コンテナに
-    const face = this.add.container(0, 2);
-    const eyeL = this.add.ellipse(-7, -2, 6, 8, outline);
-    const eyeR = this.add.ellipse(7, -2, 6, 8, outline);
-    const hiL = this.add.circle(-6, -4, 1.6, 0xffffff);
-    const hiR = this.add.circle(8, -4, 1.6, 0xffffff);
-    const cheekL = this.add.ellipse(-12, 5, 7, 4, 0xff6f91, 0.7);
-    const cheekR = this.add.ellipse(12, 5, 7, 4, 0xff6f91, 0.7);
-    const mouth = this.add.graphics();
-    mouth.lineStyle(2, outline, 1);
-    mouth.beginPath();
-    mouth.arc(-2, 4, 2, 0, Math.PI, false);
-    mouth.strokePath();
-    mouth.beginPath();
-    mouth.arc(2, 4, 2, 0, Math.PI, false);
-    mouth.strokePath();
-    // 敵に触れている間の痛そうな顔（ぎゅっとつぶった ＞＜ の目・への字の口・汗）。ふだんは非表示
-    const hurt = this.add.graphics();
-    hurt.lineStyle(2.2, outline, 1);
-    hurt.beginPath();
-    hurt.moveTo(-10, -5); hurt.lineTo(-5, -2); hurt.lineTo(-10, 1);
-    hurt.moveTo(10, -5); hurt.lineTo(5, -2); hurt.lineTo(10, 1);
-    hurt.strokePath();
-    hurt.fillStyle(outline, 1);
-    hurt.fillEllipse(0, 6, 7, 5);
-    hurt.fillStyle(0xff6f91, 1);
-    hurt.fillEllipse(0, 7.5, 4, 2);
-    const sweat = this.add.graphics();
-    sweat.fillStyle(0x7fd8ff, 0.95);
-    sweat.fillCircle(15, -10, 3);
-    sweat.fillTriangle(12.4, -11.5, 17.6, -11.5, 15, -17);
-    const hurtFace = this.add.container(0, 0, [hurt, sweat]).setVisible(false);
-    face.add([cheekL, cheekR, eyeL, eyeR, hiL, hiR, mouth, hurtFace]);
-
-    c.add([shadow, earL, earR, earInL, earInR, body, shine, face]);
-
-    const cute = {
-      container: c, body, ears: [earL, earR], face, eyes: [eyeL, eyeR], highlights: [hiL, hiR],
-      mouth, cheeks: [cheekL, cheekR], hurtFace, sweat, hurt: false,
-    };
-
-    // ときどきまばたき
-    this.time.addEvent({
-      delay: 2600,
-      loop: true,
-      callback: () => {
-        cute.eyes.forEach((e) => { e.scaleY = 0.15; });
-        cute.highlights.forEach((h) => h.setVisible(false));
-        this.time.delayedCall(120, () => {
-          cute.eyes.forEach((e) => { e.scaleY = 1; });
-          cute.highlights.forEach((h) => h.setVisible(true));
-        });
-      },
-    });
-    return cute;
+  // 可愛いキャラの見た目を作る（キャラごとの耳など。src/characters.js）
+  createCuteCharacter(x, y, color, charId) {
+    return buildCuteCharacter(this, x, y, color, charId);
   }
 
   // 色を次に切り替える（スペース / O キー・「色」ボタン共通）
@@ -551,6 +505,13 @@ export class MainScene extends Phaser.Scene {
       container.scaleY = 1 + b;
       container.angle = 0;
     }
+    // うさぎのジャンプ中は上に浮かぶ / ペンギンのつばさはパタパタ
+    if (player.hopOffset) container.y -= player.hopOffset;
+    if (player.cute.wings) {
+      const flap = Math.sin(time * (moving ? 0.03 : 0.008) + player.index) * (moving ? 18 : 6);
+      player.cute.wings[0].setAngle(20 + flap);
+      player.cute.wings[1].setAngle(-20 - flap);
+    }
     // 進む方向に顔を向ける
     const targetFacing = vx === 0 ? 0 : Math.sign(vx);
     player.facing += (targetFacing - player.facing) * 0.2;
@@ -570,7 +531,7 @@ export class MainScene extends Phaser.Scene {
       container.x += Math.sin(time * 0.09) * 1.5;
       player.cute.sweat.y = Math.sin(time * 0.012) * 1.5;
     }
-    player.label.setPosition(player.rect.x, container.y - 34);
+    player.label.setPosition(player.rect.x, container.y + (player.char.labelY || -34));
   }
 
   // ふつうの顔 ⇔ 痛そうな顔 の切り替え
@@ -1707,13 +1668,30 @@ export class MainScene extends Phaser.Scene {
     }
   }
 
-  // オリジナルスキル「にゃんこ流星群」：魔法がはじけて、近くの敵に流れ星（pixelfx）が降りそそぐ
+  // スキル（C / H キー・「スキル」ボタン）：えらんだキャラによって技が違う
   trySkill(player) {
     if (!player || player.down || this.gameOver || this.countdownActive || this.cutinActive || this.areaChanging) return;
     const now = this.time.now;
     if (now < player.skillReadyAt) return;
-    player.skillReadyAt = now + SKILL_COOLDOWN;
+    const ch = player.char;
+    player.skillReadyAt = now + ch.cooldown;
     const color = PLAYER_COLORS[player.colorIndex];
+    const { x, y } = player.rect;
+    // 頭の上に技名（プレイヤーの色）
+    const shout = this.add.text(x, y - 46, `${ch.skillName}！`, {
+      fontFamily: 'sans-serif', fontSize: '22px', fontStyle: 'bold',
+      color: Phaser.Display.Color.IntegerToColor(color).rgba, stroke: '#1d1d33', strokeThickness: 6,
+    }).setOrigin(0.5).setDepth(60).setScale(0.4);
+    this.tweens.add({ targets: shout, scale: 1, duration: 260, ease: 'Back.Out' });
+    this.tweens.add({ targets: shout, y: y - 80, alpha: 0, duration: 500, delay: 700, onComplete: () => shout.destroy() });
+    if (ch.skill === 'hop') this.skillHop(player, color);
+    else if (ch.skill === 'dash') this.skillDash(player, color);
+    else if (ch.skill === 'blizzard') this.skillBlizzard(player, color);
+    else this.skillMeteor(player, color);
+  }
+
+  // ねこ「にゃんこ流星群」：魔法がはじけて、近くの敵に流れ星（pixelfx）が降りそそぐ
+  skillMeteor(player, color) {
     const palette = rampFrom(color);
     const { x, y } = player.rect;
     const serial = this.areaSerial;
@@ -1721,12 +1699,6 @@ export class MainScene extends Phaser.Scene {
     // 1. ためて、はじける（mana-burst。原点は足元なので少し下にずらして体の中心ではじけさせる）
     this.tweens.add({ targets: player.cute.body, scale: { from: 1.4, to: 1 }, duration: 350, ease: 'Back.Out' });
     this.pfx.play(manaBurst, x, y + 40, { palette });
-    const shout = this.add.text(x, y - 46, `${SKILL_NAME}！`, {
-      fontFamily: 'sans-serif', fontSize: '22px', fontStyle: 'bold',
-      color: Phaser.Display.Color.IntegerToColor(color).rgba, stroke: '#1d1d33', strokeThickness: 6,
-    }).setOrigin(0.5).setDepth(60).setScale(0.4);
-    this.tweens.add({ targets: shout, scale: 1, duration: 260, ease: 'Back.Out' });
-    this.tweens.add({ targets: shout, y: y - 80, alpha: 0, duration: 500, delay: 700, onComplete: () => shout.destroy() });
 
     // 2. ねらう場所：近い敵から順に最大 5 体。足りなければプレイヤーのまわりにも落とす
     const { width, height } = this.scale;
@@ -1777,6 +1749,96 @@ export class MainScene extends Phaser.Scene {
     this.enemies
       .filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) <= SKILL_RADIUS)
       .forEach((e) => this.defeatEnemy(e, player));
+  }
+
+  // うさぎ「ぴょんぴょんドスン」：大ジャンプ → 着地の衝撃波でまわりの敵をたおし、遠くの敵は押し返す
+  skillHop(player, color) {
+    const serial = this.areaSerial;
+    player.guardUntil = this.time.now + HOP_TIME + SKILL_GUARD;
+    this.tweens.add({ targets: player.cute.body, scaleY: { from: 0.7, to: 1 }, duration: 160, ease: 'Back.Out' });
+    const hop = { v: 0 };
+    this.tweens.add({
+      targets: hop, v: HOP_HEIGHT, duration: HOP_TIME / 2, ease: 'Quad.Out', yoyo: true,
+      onUpdate: () => { player.hopOffset = hop.v; },
+      onComplete: () => {
+        player.hopOffset = 0;
+        if (this.areaSerial !== serial || this.gameOver || player.down) return;
+        const { x, y } = player.rect;
+        this.cameras.main.shake(200, 0.008);
+        // 地面がひび割れて衝撃波（ground-slam。原点は足元）
+        this.pfx.play(groundSlam, x, y + 18, { palette: rampFrom(color), reach: Math.round(HOP_RADIUS / PIXEL_SCALE), seed: Phaser.Math.Between(1, 99999) });
+        const ring = this.add.circle(x, y, HOP_RADIUS, color, 0.12).setStrokeStyle(5, 0xffffff, 0.9).setDepth(9);
+        this.tweens.add({
+          targets: ring, scale: { from: 0.2, to: 1 }, alpha: { from: 1, to: 0 }, duration: 420, ease: 'Cubic.Out',
+          onComplete: () => ring.destroy(),
+        });
+        this.enemies.filter((e) => !e.dead).forEach((e) => {
+          const d = Phaser.Math.Distance.Between(x, y, e.x, e.y);
+          if (d <= HOP_RADIUS) this.defeatEnemy(e, player);
+          else if (d <= HOP_PUSH_RADIUS) {
+            const a = Math.atan2(e.y - y, e.x - x);
+            this.tweens.add({ targets: e, x: e.x + Math.cos(a) * 90, y: e.y + Math.sin(a) * 90, duration: 260, ease: 'Quad.Out' });
+          }
+        });
+      },
+    });
+  }
+
+  // いぬ「わんわん突進」：向いている方向へ一気に突進。触れた敵をはねとばし、最後に「WAN!」
+  skillDash(player, color) {
+    const serial = this.areaSerial;
+    const now = this.time.now;
+    player.dashDir = player.aimDir.clone().normalize();
+    player.dashUntil = now + DASH_TIME;
+    player.guardUntil = now + DASH_TIME + SKILL_GUARD;
+    this.tweens.add({ targets: player.cute.body, scaleX: { from: 1.3, to: 1 }, duration: 250, ease: 'Back.Out' });
+    this.time.delayedCall(DASH_TIME, () => {
+      if (this.areaSerial !== serial || this.gameOver || player.down) return;
+      const { x, y } = player.rect;
+      this.cameras.main.shake(140, 0.006);
+      this.pfx.play(cartoonPow, x, y, { text: 'WAN!', seed: Phaser.Math.Between(1, 99999) });
+      this.enemies
+        .filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) <= DASH_POW_RADIUS)
+        .forEach((e) => this.defeatEnemy(e, player));
+    });
+  }
+
+  // 突進中（毎フレーム）：残像を出して、触れた敵をたおす
+  updateDogDash(player, time) {
+    const { x, y } = player.rect;
+    if (!player.lastGhost || time - player.lastGhost > 30) {
+      player.lastGhost = time;
+      const ghost = this.add.circle(x, y, 18, PLAYER_COLORS[player.colorIndex], 0.45).setDepth(9);
+      this.tweens.add({ targets: ghost, alpha: 0, scale: 0.6, duration: 260, onComplete: () => ghost.destroy() });
+    }
+    this.enemies
+      .filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) <= e.r + DASH_HIT)
+      .forEach((e) => {
+        this.pfx.play(hitSpark, e.x, e.y, { palette: rampFrom(PLAYER_COLORS[player.colorIndex]) });
+        this.defeatEnemy(e, player);
+      });
+  }
+
+  // ペンギン「ペンギンブリザード」：冷気の輪でまわりの敵をたおし、画面に残った敵をしばらく凍らせる
+  skillBlizzard(player, color) {
+    const { x, y } = player.rect;
+    player.guardUntil = this.time.now + 600 + SKILL_GUARD;
+    this.tweens.add({ targets: player.cute.body, scale: { from: 1.35, to: 1 }, duration: 350, ease: 'Back.Out' });
+    this.pfx.play(frostNova, x, y + 18, { reach: Math.round(BLIZZARD_RADIUS / PIXEL_SCALE), seed: Phaser.Math.Between(1, 99999) });
+    this.cameras.main.flash(200, 200, 240, 255);
+    const ring = this.add.circle(x, y, BLIZZARD_RADIUS, 0xa6ecff, 0.18).setStrokeStyle(4, 0xffffff, 0.9).setDepth(9);
+    this.tweens.add({
+      targets: ring, scale: { from: 0.2, to: 1 }, alpha: { from: 1, to: 0 }, duration: 500, ease: 'Cubic.Out',
+      onComplete: () => ring.destroy(),
+    });
+    const until = this.time.now + BLIZZARD_FREEZE;
+    this.enemies.filter((e) => !e.dead).forEach((e) => {
+      if (Phaser.Math.Distance.Between(x, y, e.x, e.y) <= BLIZZARD_RADIUS + e.r) this.defeatEnemy(e, player);
+      else {
+        e.frozenUntil = Math.max(e.frozenUntil || 0, until);
+        e.ice.setVisible(true);
+      }
+    });
   }
 
   // ゲージが満タンなら必殺技を発動（カットイン → 画面の敵を全部やっつける）
@@ -2179,7 +2241,7 @@ export class MainScene extends Phaser.Scene {
 
   // 敵に触れたら体力 -1（直後は少し無敵。触れていた敵は押し返す）
   damagePlayer(player, touching, time) {
-    if (this.cutinActive || time < player.invincibleUntil) return; // 必殺技の演出中・無敵中はダメージ無し
+    if (this.cutinActive || time < player.invincibleUntil || time < player.guardUntil) return; // 必殺技の演出中・無敵中・スキルの動きの間はダメージ無し
     player.hp = Math.max(0, player.hp - 1);
     player.invincibleUntil = time + INVINCIBLE_TIME;
     const { x, y } = player.rect;
@@ -2278,7 +2340,7 @@ export class MainScene extends Phaser.Scene {
       const restart = () => {
         if (leaving) return;
         leaving = true;
-        this.scene.restart({ endless: this.endless }); // 同じモードでもう一度
+        this.scene.restart({ endless: this.endless, chars: this.charIds }); // 同じモードでもう一度
       };
       const toTitle = () => {
         if (leaving) return;
@@ -2398,6 +2460,11 @@ export class MainScene extends Phaser.Scene {
       player.moveY = vy;
       const speed = dash ? PLAYER_DASH_SPEED : PLAYER_SPEED;
       const velocity = new Phaser.Math.Vector2(vx, vy).normalize().scale(speed);
+      if (time < player.dashUntil) {
+        // いぬの突進中：向きは固定でまっすぐ進み、触れた敵をはねとばす
+        velocity.copy(player.dashDir).scale(DASH_SPEED);
+        this.updateDogDash(player, time);
+      }
       player.rect.body.setVelocity(velocity.x, velocity.y);
       this.updateCuteCharacter(player, vx, vy, time);
       // 動いている向きをビームの向きとして覚えておく
