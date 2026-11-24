@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { CHARACTERS, buildCuteCharacter } from '../characters.js';
+import { CHARACTERS, buildCuteCharacter, pixelateCharacter } from '../characters.js';
+import { PixelFxLayer } from '../fx/PixelFxLayer.js';
+import * as shootingStars from 'pixelfx/fx/weather/shooting-stars';
 
 export const GAME_TITLE = 'ppl.io';
 
@@ -13,48 +15,22 @@ export class TitleScene extends Phaser.Scene {
     const { width, height } = this.scale;
     this.starting = false;
 
-    // 背景：青空 + 流れる雲 + 緑の丘（地上。コードで描画）
-    const g = this.add.graphics();
-    g.fillGradientStyle(0x6ec6ff, 0x6ec6ff, 0xc9eeff, 0xc9eeff, 1);
-    g.fillRect(0, 0, width, height);
-    g.fillStyle(0xffffff, 0.9);
-    g.fillCircle(680, 90, 34); // おひさま
-    g.fillStyle(0xfff3a0, 1);
-    g.fillCircle(680, 90, 28);
-    g.fillStyle(0x8fd96c, 1);
-    g.fillEllipse(170, height + 40, 620, 330);
-    g.fillEllipse(640, height + 60, 700, 360);
-    g.fillStyle(0x74c35a, 1);
-    g.fillEllipse(400, height + 120, 1000, 330);
-    // 草原の花
-    const flowerColors = [0xffffff, 0xff9ebb, 0xffe14d];
-    for (let i = 0; i < 40; i += 1) {
-      const fx = Phaser.Math.Between(10, width - 10);
-      const fy = Phaser.Math.Between(height - 110, height - 10);
-      g.fillStyle(flowerColors[i % 3], 1);
-      g.fillCircle(fx, fy, 3);
-    }
+    // 背景：ドット絵の夜空（星・月・丘）+ pixelfx の流れ星（weather/shooting-stars）
+    this.add.image(0, 0, this.ensureTitleBg()).setOrigin(0).setScale(2);
+    this.pfx = new PixelFxLayer(this, { depth: 0 });
+    this.pfx.play(shootingStars, width / 2, 300, {});
     this.clouds = [];
-    for (let i = 0; i < 6; i += 1) {
-      const cx = Phaser.Math.Between(0, width);
-      const cy = Phaser.Math.Between(30, 260);
-      const s = Phaser.Math.FloatBetween(0.6, 1.2);
-      const parts = [[-30, 6, 26], [0, -6, 32], [30, 6, 24], [0, 10, 28]].map(([dx, dy, r]) => this.add.circle(dx, dy, r, 0xffffff, 0.9));
-      const cloud = this.add.container(cx, cy, parts).setScale(s);
-      cloud.speed = Phaser.Math.FloatBetween(8, 24);
-      this.clouds.push(cloud);
-    }
 
     // ゲーム名
     const title = this.add.text(width / 2, 78, GAME_TITLE, {
       fontFamily: 'sans-serif', fontSize: '76px', fontStyle: 'bold', color: '#ffe27a',
-      stroke: '#ff77a8', strokeThickness: 10,
-    }).setOrigin(0.5).setShadow(0, 6, '#2e5a2a', 8, true, true);
+      stroke: '#ff4d88', strokeThickness: 10,
+    }).setOrigin(0.5).setShadow(0, 6, '#120a2a', 0, true, true).setDepth(5);
     this.tweens.add({ targets: title, y: title.y - 10, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.InOut' });
     this.createCharacterSelect();
 
     this.add.text(width / 2, 352, 'モードをえらんでね！', {
-      fontFamily: 'sans-serif', fontSize: '22px', fontStyle: 'bold', color: '#ffffff', stroke: '#2e5a2a', strokeThickness: 5,
+      fontFamily: 'sans-serif', fontSize: '22px', fontStyle: 'bold', color: '#ffffff', stroke: '#0b0b1a', strokeThickness: 5,
     }).setOrigin(0.5);
 
     // モードのボタン（15 秒モード / 時間無制限モード / ローグライトモード）
@@ -81,12 +57,67 @@ export class TitleScene extends Phaser.Scene {
       () => this.startGame(true, true));
 
     this.add.text(width / 2, height - 22, 'キャラ: 1P は ← → / 1〜4　2P は J L（クリックでも）　Enter: 15 秒　M: 時間無制限　G: ローグライト', {
-      fontFamily: 'sans-serif', fontSize: '14px', color: '#ffffff', stroke: '#2e5a2a', strokeThickness: 4,
+      fontFamily: 'sans-serif', fontSize: '14px', color: '#ffffff', stroke: '#0b0b1a', strokeThickness: 4,
     }).setOrigin(0.5);
 
     this.input.keyboard.on('keydown-ENTER', () => this.startGame(false));
     this.input.keyboard.on('keydown-M', () => this.startGame(true));
     this.input.keyboard.on('keydown-G', () => this.startGame(true, true));
+  }
+
+  // タイトルの背景（400 × 300 のドット絵を 2 倍に拡大して表示）：夜空のグラデーション・星・月・丘のシルエット
+  ensureTitleBg() {
+    const key = 'title-bg';
+    if (this.textures.exists(key)) return key;
+    const w = 400;
+    const h = 300;
+    const tex = this.textures.createCanvas(key, w, h);
+    const ctx = tex.getContext();
+    // 空：上は濃い紺、下は紫（4 px ごとの帯 + ディザで段々に）
+    const top = [11, 11, 26];
+    const bottom = [74, 44, 110];
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const t = Math.min(1, y / 220 + (((x + y) & 1) ? 0.02 : -0.02));
+        const k = Math.round(t * 10) / 10;
+        ctx.fillStyle = `rgb(${top.map((c, i) => Math.round(c + (bottom[i] - c) * k)).join(',')})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    // 星
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < 90; i += 1) {
+      const sx = Math.floor(rnd() * w);
+      const sy = Math.floor(rnd() * 200);
+      ctx.fillStyle = rnd() < 0.2 ? '#fff3a6' : rnd() < 0.5 ? '#ffffff' : '#8a7cff';
+      ctx.fillRect(sx, sy, 1, 1);
+    }
+    // 月（ドットの円 + かげ）
+    const mx = 330;
+    const my = 46;
+    for (let y = -14; y <= 14; y += 1) {
+      for (let x = -14; x <= 14; x += 1) {
+        const d = x * x + y * y;
+        if (d <= 196) {
+          ctx.fillStyle = (x + 5) * (x + 5) + (y - 4) * (y - 4) < 30 ? '#d9cfa0' : d > 150 ? '#f0e4b0' : '#fff6d0';
+          ctx.fillRect(mx + x, my + y, 1, 1);
+        }
+      }
+    }
+    // 丘のシルエット（2 段）
+    const hill = (base, amp, freq, phase, color) => {
+      ctx.fillStyle = color;
+      for (let x = 0; x < w; x += 1) {
+        const y = Math.round(base + Math.sin(x * freq + phase) * amp + Math.sin(x * freq * 2.7 + phase) * amp * 0.3);
+        ctx.fillRect(x, y, 1, h - y);
+      }
+    };
+    hill(236, 12, 0.018, 1.2, '#2a1f4a');
+    hill(258, 9, 0.026, 3.4, '#171230');
+    tex.refresh();
+    tex.setFilter(Phaser.Textures.FilterMode.NEAREST);
+    return key;
   }
 
   // 画面を切り替えて MainScene を始める（endless = true で時間無制限モード、rogue = true でローグライトモード）
@@ -105,7 +136,7 @@ export class TitleScene extends Phaser.Scene {
     // 前回えらんだキャラを覚えておく（このタブの間だけ）
     this.picks = TitleScene.lastPicks ? [...TitleScene.lastPicks] : [0, 1];
     this.add.text(width / 2, 140, 'キャラをえらんでね！（スキルがちがうよ）', {
-      fontFamily: 'sans-serif', fontSize: '20px', fontStyle: 'bold', color: '#ffffff', stroke: '#2e5a2a', strokeThickness: 5,
+      fontFamily: 'sans-serif', fontSize: '20px', fontStyle: 'bold', color: '#ffffff', stroke: '#0b0b1a', strokeThickness: 5,
     }).setOrigin(0.5);
     const previewColors = [0xffcc00, 0xff77a8, 0xe8a35a, 0x29adff];
     const cardW = 176;
@@ -114,9 +145,9 @@ export class TitleScene extends Phaser.Scene {
     this.cards = CHARACTERS.map((ch, i) => {
       const cx = left + i * (cardW + gap);
       const cy = 232;
-      const bg = this.add.rectangle(cx, cy, cardW, 140, 0xffffff, 0.35).setStrokeStyle(3, 0xffffff, 0.8)
-        .setInteractive({ useHandCursor: true });
-      const cute = buildCuteCharacter(this, cx, cy - 30, previewColors[i], ch.id);
+      const bg = this.add.rectangle(cx, cy + 6, cardW, 152, 0x1d1736, 0.8).setStrokeStyle(3, 0x8a7cff, 0.8)
+        .setInteractive({ useHandCursor: true }).setDepth(1);
+      const cute = pixelateCharacter(buildCuteCharacter(this, cx, cy - 30, previewColors[i], ch.id));
       cute.container.setScale(1.3).setDepth(1);
       this.tweens.add({ targets: cute.container, y: cy - 36, duration: 600 + i * 70, yoyo: true, repeat: -1, ease: 'Sine.InOut' });
       this.add.text(cx, cy + 12, `${ch.key}. ${ch.name}`, {
@@ -125,8 +156,12 @@ export class TitleScene extends Phaser.Scene {
       this.add.text(cx, cy + 34, ch.skillName, {
         fontFamily: 'sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#7affff', stroke: '#1d1d33', strokeThickness: 4,
       }).setOrigin(0.5).setDepth(2);
-      this.add.text(cx, cy + 54, `${ch.desc}（${ch.cooldown / 1000}秒）`, {
+      this.add.text(cx, cy + 52, `${ch.desc}（${ch.cooldown / 1000}秒）`, {
         fontFamily: 'sans-serif', fontSize: '11px', color: '#ffffff', stroke: '#1d1d33', strokeThickness: 3,
+      }).setOrigin(0.5).setDepth(2);
+      // 通常こうげき（キャラごとに違う）
+      this.add.text(cx, cy + 70, `こうげき: ${ch.attackName}`, {
+        fontFamily: 'sans-serif', fontSize: '11px', fontStyle: 'bold', color: '#ffe27a', stroke: '#1d1d33', strokeThickness: 3,
       }).setOrigin(0.5).setDepth(2);
       const tag1 = this.add.text(cx - cardW / 2 + 6, cy - 66, '1P', {
         fontFamily: 'sans-serif', fontSize: '15px', fontStyle: 'bold', color: '#ffffff', backgroundColor: '#ff4d88', padding: { x: 5, y: 1 },
@@ -139,7 +174,7 @@ export class TitleScene extends Phaser.Scene {
       return { bg, cute, tag1, tag2 };
     });
     // 2P のキャラ：カード右上の「2P」を押すか、下の「2P のキャラを変える」で順番に
-    const btn2 = this.add.text(width / 2, 318, '2P のキャラを変える ▶（2 人で遊ぶとき）', {
+    const btn2 = this.add.text(width / 2, 326, '2P のキャラを変える ▶（2 人で遊ぶとき）', {
       fontFamily: 'sans-serif', fontSize: '14px', fontStyle: 'bold', color: '#ffffff', backgroundColor: '#2f8fe0', padding: { x: 8, y: 3 },
     }).setOrigin(0.5).setInteractive({ useHandCursor: true });
     btn2.on('pointerdown', () => this.pick(1, (this.picks[1] + 1) % CHARACTERS.length));
@@ -165,8 +200,8 @@ export class TitleScene extends Phaser.Scene {
     this.cards.forEach((c, i) => {
       const p1 = this.picks[0] === i;
       const p2 = this.picks[1] === i;
-      c.bg.setFillStyle(p1 ? 0xffe27a : 0xffffff, p1 ? 0.55 : 0.3);
-      c.bg.setStrokeStyle(p1 ? 5 : 3, p1 ? 0xff4d88 : 0xffffff, p1 ? 1 : 0.8);
+      c.bg.setFillStyle(p1 ? 0x3a2a6a : 0x1d1736, p1 ? 0.92 : 0.78);
+      c.bg.setStrokeStyle(p1 ? 5 : 3, p1 ? 0xff4d88 : 0x8a7cff, p1 ? 1 : 0.8);
       c.tag1.setVisible(p1);
       c.tag2.setAlpha(p2 ? 1 : 0.25);
     });

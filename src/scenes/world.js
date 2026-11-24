@@ -1,3 +1,4 @@
+import Phaser from 'phaser';
 // 地上のマップ（3 × 3 のエリア）。各エリアの背景はコードで Canvas に描く
 //
 // - 画面 1 枚 = 1 エリア（800 × 600）。プレイヤーが画面の端から出ると、となりのエリアへ移動する
@@ -50,16 +51,56 @@ function seeded(seed) {
 
 const PATH_W = 76; // 道の幅
 
+// 背景はドット絵風にする：1/BG_PIXEL の解像度で持ち、BG_PIXEL 倍に拡大して表示する（pixelfx のエフェクトと同じ粒の大きさ）
+export const BG_PIXEL = 2;
+
 // エリアの背景テクスチャを作る（まだ無ければ）。キーを返す
+// 表示するときは setScale(BG_PIXEL) する（テクスチャは 400 × 300、NEAREST で拡大）
 // arrows: false のときは端の矢印を描かない（ローグライトモードのシームレスなマップ用。キーは `area-<x>-<y>-s`）
 export function ensureAreaTexture(scene, ax, ay, { arrows = true } = {}) {
   const key = areaTextureKey(ax, ay) + (arrows ? '' : '-s');
   if (scene.textures.exists(key)) return key;
   const { width: w, height: h } = scene.scale;
-  const tex = scene.textures.createCanvas(key, w, h);
-  drawArea(tex.getContext(), ax, ay, w, h, arrows);
+  // いったん原寸で描いてから、半分の解像度に縮めて「夕暮れ〜夜」の色に仕上げる
+  const full = document.createElement('canvas');
+  full.width = w;
+  full.height = h;
+  drawArea(full.getContext('2d'), ax, ay, w, h, arrows);
+  const sw = Math.ceil(w / BG_PIXEL);
+  const sh = Math.ceil(h / BG_PIXEL);
+  const tex = scene.textures.createCanvas(key, sw, sh);
+  const ctx = tex.getContext();
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(full, 0, 0, sw, sh);
+  gradeDusk(ctx, sw, sh, arrows); // つながったマップ（arrows: false）はつなぎ目が出ないよう、ふちを暗くしない
   tex.refresh();
+  tex.setFilter(Phaser.Textures.FilterMode.NEAREST);
   return key;
+}
+
+// 色の仕上げ：夕暮れの青っぽい暗さ + 色数をへらしてドット絵らしく（ベイヤー配列のディザ）+ 画面のふちを少し暗く
+// pixelfx の光るエフェクトが映えるように、地面は少し暗めにしている
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+function gradeDusk(ctx, w, h, vignette = true) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const step = 14; // 色の段階の幅
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      const nx = x / w - 0.5;
+      const ny = y / h - 0.5;
+      const vig = vignette ? 1 - Math.min(0.28, (nx * nx + ny * ny) * 0.9) : 0.93;
+      const dither = (BAYER[(y & 3) * 4 + (x & 3)] / 16 - 0.5) * step;
+      const r = d[i] * 0.48 * vig + 12;
+      const g = d[i + 1] * 0.54 * vig + 12;
+      const b = d[i + 2] * 0.64 * vig + 40;
+      d[i] = Math.max(0, Math.min(255, Math.round((r + dither) / step) * step));
+      d[i + 1] = Math.max(0, Math.min(255, Math.round((g + dither) / step) * step));
+      d[i + 2] = Math.max(0, Math.min(255, Math.round((b + dither) / step) * step));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 }
 
 function drawArea(ctx, ax, ay, w, h, arrows = true) {

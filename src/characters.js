@@ -1,21 +1,30 @@
+import Phaser from 'phaser';
 // えらべるキャラ（見た目の耳などと、キャラごとに違うスキル）
 // skill はスキルの種類（MainScene の trySkill で使い分ける）。cooldown はミリ秒
+// attack は通常こうげき（Z / U / 「ビーム」ボタン）の種類。MainScene の beamOptions / createBeam で使い分ける
+//   laser: まっすぐ速いレーザー（いままでのビーム） / twin: 2 発ずつ V 字に飛ぶ光の玉
+//   boomerang: 敵をつらぬいて戻ってくる回転ノコ / ice: 当たった敵を凍らせる氷の玉
+// interval は押しっぱなしの連射間隔の倍率（1 = 0.15 秒）
 export const CHARACTERS = [
   {
     id: 'cat', name: 'ねこ', skill: 'meteor', skillName: 'にゃんこ流星群', cooldown: 6000,
     desc: '近くの敵に流れ星', key: '1',
+    attack: 'laser', attackName: 'ねこレーザー', attackDesc: 'まっすぐ速いレーザー', interval: 1,
   },
   {
     id: 'rabbit', name: 'うさぎ', labelY: -46, skill: 'hop', skillName: 'ぴょんぴょんドスン', cooldown: 5000,
     desc: 'ジャンプして衝撃波', key: '2',
+    attack: 'twin', attackName: 'ぴょこぴょこ2連弾', attackDesc: '光の玉を 2 発 V 字に', interval: 1.4,
   },
   {
     id: 'dog', name: 'いぬ', skill: 'dash', skillName: 'わんわん突進', cooldown: 4000,
     desc: '前へ突進して体当たり', key: '3',
+    attack: 'boomerang', attackName: 'ほねブーメラン', attackDesc: 'つらぬいて戻ってくる', interval: 2.4,
   },
   {
     id: 'penguin', name: 'ペンギン', skill: 'blizzard', skillName: 'ペンギンブリザード', cooldown: 8000,
     desc: 'まわりを凍らせる', key: '4',
+    attack: 'ice', attackName: 'こおりのつぶて', attackDesc: '当たった敵が凍る', interval: 1.3,
   },
 ];
 
@@ -138,5 +147,13 @@ export function buildCuteCharacter(scene, x, y, color, charId = 'cat') {
       });
     },
   });
+  return cute;
+}
+
+// キャラをドット絵風にする（WebGL のときだけ。2 px のドットに丸める = pixelfx のエフェクトと同じ粒の大きさ）
+// Canvas 描画のブラウザでは何もしない（今までどおりなめらかな見た目）
+export function pixelateCharacter(cute) {
+  const c = cute.container;
+  if (c.postFX && c.scene.game.renderer.type === Phaser.WEBGL) c.postFX.addPixelate(0);
   return cute;
 }

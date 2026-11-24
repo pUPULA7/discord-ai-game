@@ -14,9 +14,21 @@ import * as doubleSlash from 'pixelfx/fx/melee/double-slash';
 import * as groundSlam from 'pixelfx/fx/impacts/ground-slam';
 import * as frostNova from 'pixelfx/fx/ice/frost-nova';
 import * as cartoonPow from 'pixelfx/fx/explosions/cartoon-pow';
-import { buildCuteCharacter, getCharacter, CHARACTER_IDS } from '../characters.js';
+import * as energyDisc from 'pixelfx/fx/projectiles/energy-disc';
+import * as poof from 'pixelfx/fx/spawn/poof';
+import * as spawnPortal from 'pixelfx/fx/spawn/spawn-portal';
+import * as critterGhost from 'pixelfx/fx/critters/ghost';
+import * as critterBat from 'pixelfx/fx/critters/bat';
+import * as critterEyeball from 'pixelfx/fx/critters/eyeball';
+import * as critterSlime from 'pixelfx/fx/critters/slime';
+import * as critterSkull from 'pixelfx/fx/critters/flying-skull';
+import * as critterButterfly from 'pixelfx/fx/critters/butterfly';
+import { bakeLoop } from '../fx/bakeSprites.js';
 import {
-  START_AREA, WORLD_COLS, WORLD_ROWS, areaAt, ensureAreaTexture,
+  buildCuteCharacter, getCharacter, CHARACTER_IDS, pixelateCharacter,
+} from '../characters.js';
+import {
+  START_AREA, WORLD_COLS, WORLD_ROWS, areaAt, ensureAreaTexture, BG_PIXEL,
 } from './world.js';
 
 const PLAYER_SIZE = 32;
@@ -53,13 +65,37 @@ const ENEMY_SPAWN_INTERVAL = 1500; // ミリ秒
 const ENEMY_MAX = 8;
 const ENEMY_COLOR = 0x8e44ad;
 // 敵の種類（r: 半径 / speed: px/秒 / hp: ビーム何発でたおれるか / weight: 出やすさ）
+// 見た目は pixelfx の critters（おばけ・コウモリ・目玉・スライム・燃えるドクロ）。bakeEnemyArt で用意する
 const ENEMY_TYPES = {
-  normal: { name: 'トゲトゲ', r: ENEMY_RADIUS, speed: ENEMY_SPEED, hp: 1, weight: 45, color: ENEMY_COLOR },
-  speedy: { name: 'ビュンビュン', r: 12, speed: 135, hp: 1, weight: 22, color: 0xffa300 },
-  tank: { name: 'ゴツゴツ', r: 23, speed: 42, hp: 3, weight: 15, color: 0x5f8f3a },
+  normal: { name: 'おばけ', r: ENEMY_RADIUS, speed: ENEMY_SPEED, hp: 1, weight: 45, color: ENEMY_COLOR },
+  speedy: { name: 'コウモリ', r: 12, speed: 135, hp: 1, weight: 22, color: 0xffa300 },
+  tank: { name: 'ギョロ目', r: 23, speed: 42, hp: 3, weight: 15, color: 0x5f8f3a },
   slime: { name: 'ぷるぷるスライム', r: 17, speed: 58, hp: 1, weight: 18, color: 0xff77a8 },
   mini: { name: 'ミニスライム', r: 10, speed: 100, hp: 1, weight: 0, color: 0xffb3d1 },
+  boss: { name: 'ほのおドクロ大王', r: 44, speed: 36, hp: 30, weight: 0, color: 0xff8a2a },
 };
+
+// ボス（ほのおドクロ大王）
+const BOSS_NAME = ENEMY_TYPES.boss.name;
+const BOSS_TIMED_AT = 8000; // 15 秒モード：のこりこの時間で 1 回出てくる（ミリ秒）
+const BOSS_TIMED_HP = 24;
+const BOSS_ENDLESS_FIRST = 40000; // 時間無制限モード：この時間ごとに出てくる（ミリ秒）
+const BOSS_ROGUE_EVERY = 5; // ローグライト：レベル 5, 10, 15 … で出てくる
+const BOSS_WARN_TIME = 1200; // 「ボスあらわる！」の予告から出てくるまで（ミリ秒）
+const BOSS_ATTACK_INTERVAL = 2300; // こうげきの間隔（ミリ秒）
+const BOSS_HIT_DAMAGE = 2; // スキル・爆発・えいせいなどが当たったときのダメージ（ビームは 1）
+const BOSS_SPECIAL_DAMAGE = 12; // 必殺技のダメージ
+const BOSS_GUARD = 220; // ビーム以外で続けてダメージを受けない時間（ミリ秒）
+const BOSS_SCORE = 10; // たおすと「たおした敵」が +10
+const BOSS_SHOT_SPEED = 180; // 火の玉の速さ（px/秒）
+const BOSS_SHOT_R = 9;
+const BOSS_SHOT_MAX = 48;
+const BOSS_RING = 10; // 全方位の火の玉の数
+const BOSS_BAR = { x: 255, y: 508, w: 290, h: 10 }; // 画面下の体力バー
+
+// 通常こうげき（キャラごと）
+const TWIN_SPLIT = 0.16; // うさぎ：2 発の開き（ラジアン）
+const ICE_SHOT_FREEZE = 1400; // ペンギン：当たった敵が凍る時間（ミリ秒。ボスは半分）
 const ENEMY_SPAWN_KEYS = Object.keys(ENEMY_TYPES).filter((k) => ENEMY_TYPES[k].weight > 0);
 const SLIME_SPLIT_COUNT = 2; // スライムをたおすと出てくるミニスライムの数
 
@@ -171,7 +207,7 @@ const SKILL_GUARD = 300; // スキルの動きの間（+ この時間）はダ�
 const AREA_FADE_TIME = 160; // 暗転の時間（ミリ秒）
 
 // ローグライトモード（敵をたおして経験値 → レベルアップ → スキルをえらぶ。マップはシームレス）
-const ROGUE_XP = { normal: 1, speedy: 1, tank: 3, slime: 2, mini: 1 }; // 敵の種類ごとの経験値
+const ROGUE_XP = { normal: 1, speedy: 1, tank: 3, slime: 2, mini: 1, boss: 20 }; // 敵の種類ごとの経験値
 const ROGUE_SKILL_MAX = 5; // スキルの最大レベル
 const ROGUE_CHOICES = 3; // レベルアップでえらべるスキルの数
 const XP_BAR = { x: 250, y: 536, w: 290, h: 12 }; // 画面下（必殺ゲージの上）の経験値バー
@@ -262,6 +298,16 @@ export class MainScene extends Phaser.Scene {
 
     // pixelfx のドット絵エフェクトを重ねるレイヤー（キャラより手前・UI より奥）
     this.pfx = new PixelFxLayer(this);
+    // 敵の見た目（pixelfx の critters をスプライトシートに焼く。2 回目からは使い回し）
+    this.bakeEnemyArt();
+    // ボス
+    this.boss = null;
+    this.bossShots = [];
+    this.bossWarning = false;
+    this.bossCount = 0;
+    this.bossTimedDone = false;
+    this.bossTimer = BOSS_ENDLESS_FIRST;
+    this.nextBossLevel = BOSS_ROGUE_EVERY;
 
     // 1P（最初からいる）。2P は 2P 用のキーを押すと参加する
     this.players = [this.createPlayer(0, startX, startY, 0)];
@@ -351,7 +397,7 @@ export class MainScene extends Phaser.Scene {
       fontSize: '16px',
       color: '#ffffff',
       lineSpacing: 4,
-      stroke: '#1d2b10',
+      stroke: '#0b0b1a',
       strokeThickness: 3,
       wordWrap: { width: 600, useAdvancedWrap: true }, // 右上の のこり時間 と重ならない幅
     }).setDepth(50);
@@ -359,7 +405,7 @@ export class MainScene extends Phaser.Scene {
       fontFamily: 'sans-serif',
       fontSize: '16px',
       color: '#ffe27a',
-      stroke: '#1d2b10',
+      stroke: '#0b0b1a',
       strokeThickness: 3,
     }).setDepth(50);
     this.updateScoreText();
@@ -617,7 +663,7 @@ export class MainScene extends Phaser.Scene {
     }
     const v = this.view();
     this.enemies.forEach((e) => {
-      if (!e.dead && (e.x < v.x - 500 || e.x > v.x + v.w + 500 || e.y < v.y - 500 || e.y > v.y + v.h + 500)) {
+      if (!e.dead && !e.boss && (e.x < v.x - 500 || e.x > v.x + v.w + 500 || e.y < v.y - 500 || e.y > v.y + v.h + 500)) {
         e.dead = true;
         e.destroy();
       }
@@ -800,7 +846,7 @@ export class MainScene extends Phaser.Scene {
 
   // 可愛いキャラの見た目を作る（キャラごとの耳など。src/characters.js）
   createCuteCharacter(x, y, color, charId) {
-    return buildCuteCharacter(this, x, y, color, charId);
+    return pixelateCharacter(buildCuteCharacter(this, x, y, color, charId));
   }
 
   // 色を次に切り替える（スペース / O キー・「色」ボタン共通）
@@ -983,6 +1029,8 @@ export class MainScene extends Phaser.Scene {
       if (has('side')) dirs.push(base - Math.PI / 2, base + Math.PI / 2);
     }
     if (has('spread')) dirs = dirs.flatMap((a) => SPREAD_ANGLES.map((d) => a + Phaser.Math.DegToRad(d)));
+    // うさぎの通常こうげき：1 方向につき 2 発を V 字に
+    if (player.char.attack === 'twin') dirs = dirs.flatMap((a) => [a - TWIN_SPLIT / 2, a + TWIN_SPLIT / 2]);
     const offsets = has('twin') ? [-TWIN_OFFSET, TWIN_OFFSET] : [0];
     const opts = this.beamOptions(player);
     dirs.forEach((a) => offsets.forEach((o) => {
@@ -993,12 +1041,18 @@ export class MainScene extends Phaser.Scene {
   }
 
   // 1 本ごとのビームの性質（アイテム効果の組み合わせ）
+  // キャラごとの通常こうげき（player.char.attack）の性質も、ここでアイテム効果と重ねる
   beamOptions(player) {
     const has = (t) => this.hasEffect(player, t);
     const homing = has('homing');
+    const attack = player.char.attack || 'laser';
+    // 弾の速さの倍率：うさぎの光の玉・ペンギンの氷の玉は少しゆっくり
+    const attackSpeed = { twin: 0.85, ice: 0.72 }[attack] || 1;
     return {
+      attack,
+      chill: attack === 'ice',
       homing,
-      pierce: has('pierce'),
+      pierce: has('pierce') || attack === 'boomerang',
       wave: has('wave'),
       bounce: has('bounce'),
       explode: has('explode'),
@@ -1006,10 +1060,10 @@ export class MainScene extends Phaser.Scene {
       chain: has('chain'),
       freeze: has('freeze'),
       rainbow: has('rainbow'),
-      boomerang: has('boomerang'),
+      boomerang: has('boomerang') || attack === 'boomerang',
       scale: has('big') ? BIG_SCALE : 1,
       length: has('long') ? BEAM_LENGTH * LONG_MULT : BEAM_LENGTH,
-      speed: (homing ? HOMING_SPEED : BEAM_SPEED) * (has('fast') ? FAST_MULT : 1),
+      speed: (homing ? HOMING_SPEED : BEAM_SPEED) * (has('fast') ? FAST_MULT : 1) * attackSpeed,
     };
   }
 
@@ -1022,18 +1076,32 @@ export class MainScene extends Phaser.Scene {
     const startX = x ?? player.rect.x + cos * 22 - sin * offset;
     const startY = y ?? player.rect.y + sin * 22 + cos * offset;
     const len = opts.length;
-    // 見た目は pixelfx の弾（ふつう: laser-bolt / 巨大弾: plasma-shot）。container は位置と当たり判定用
+    // 見た目は pixelfx の弾。container は位置と当たり判定用
+    //   ねこ: laser-bolt / うさぎ: 小さな plasma-shot / いぬ: 回る energy-disc / ペンギン: 氷色の plasma-shot / 巨大弾: 大きな plasma-shot
     const beam = this.add.container(startX, startY).setRotation(angle).setScale(opts.scale);
     beam.palette = rampFrom(color);
     beam.headOffset = (opts.length * opts.scale) / 2;
-    beam.fx = opts.scale > 1.5
-      ? this.pfx.play(plasmaShot, startX, startY, {
-        palette: beam.palette, size: Math.round(4 * opts.scale), angle, seed: Phaser.Math.Between(1, 99999),
-      })
-      : this.pfx.play(laserBolt, startX, startY, {
-        palette: beam.palette, length: Math.max(6, Math.round((opts.length * opts.scale) / PIXEL_SCALE)),
-        angle, seed: Phaser.Math.Between(1, 99999),
+    const seed = Phaser.Math.Between(1, 99999);
+    const attack = opts.attack || 'laser';
+    if (opts.scale > 1.5) {
+      beam.fx = this.pfx.play(plasmaShot, startX, startY, { palette: beam.palette, size: Math.round(4 * opts.scale), angle, seed });
+    } else if (attack === 'twin') {
+      beam.fx = this.pfx.play(plasmaShot, startX, startY, { palette: beam.palette, size: Math.round(3 * opts.scale), angle, seed });
+    } else if (attack === 'boomerang') {
+      beam.headOffset = 0;
+      beam.fx = this.pfx.play(energyDisc, startX, startY, { palette: beam.palette, size: Math.round(6 * opts.scale), angle, seed });
+    } else if (attack === 'ice') {
+      // 氷の玉：プレイヤーの色に水色をまぜる
+      const icy = Phaser.Display.Color.Interpolate.ColorWithColor(
+        Phaser.Display.Color.IntegerToColor(color), Phaser.Display.Color.IntegerToColor(0x9bdcff), 100, 55,
+      );
+      beam.palette = rampFrom(Phaser.Display.Color.GetColor(icy.r, icy.g, icy.b));
+      beam.fx = this.pfx.play(plasmaShot, startX, startY, { palette: beam.palette, size: Math.round(4 * opts.scale), angle, seed });
+    } else {
+      beam.fx = this.pfx.play(laserBolt, startX, startY, {
+        palette: beam.palette, length: Math.max(6, Math.round((opts.length * opts.scale) / PIXEL_SCALE)), angle, seed,
       });
+    }
     beam.fx.move(startX + cos * beam.headOffset, startY + sin * beam.headOffset, angle);
     beam.opts = opts;
     beam.bx = startX; // ウェーブの揺れを除いた本来の位置
@@ -1043,6 +1111,7 @@ export class MainScene extends Phaser.Scene {
     beam.age = 0;
     beam.bounces = 0;
     beam.returning = false;
+    beam.hitSet = null; // つらぬく弾が同じ敵（ボス・いぬのブーメラン）に何度も当たらないように覚えておく
     beam.owner = player;
     this.beams.push(beam);
     return beam;
@@ -1093,7 +1162,9 @@ export class MainScene extends Phaser.Scene {
     ];
     this.players.forEach((player) => {
       // ローグライトの「ラピッド」は連射の間隔を短くする（アイテムの連射とも重なる）
-      const interval = (this.hasPower(player, 'rapid') ? RAPID_INTERVAL : BEAM_INTERVAL) * (1 - this.rogueLv('rapid') * 0.12);
+      // キャラごとの通常こうげきで連射の間隔が違う（player.char.interval 倍）
+      const interval = (this.hasPower(player, 'rapid') ? RAPID_INTERVAL : BEAM_INTERVAL) * (1 - this.rogueLv('rapid') * 0.12)
+        * (player.char.interval || 1);
       if (firingByPlayer[player.index] && time - player.lastBeamTime >= interval) {
         player.lastBeamTime = time;
         this.fireBeam(player);
@@ -1116,7 +1187,10 @@ export class MainScene extends Phaser.Scene {
     const width = v.x + v.w;
     const height = v.y + v.h;
     beam.age += delta;
-    if (o.boomerang && !beam.returning && beam.age >= BOOMERANG_TURN_TIME) beam.returning = true;
+    if (o.boomerang && !beam.returning && beam.age >= BOOMERANG_TURN_TIME) {
+      beam.returning = true;
+      beam.hitSet = null; // 戻り道でもう 1 回当たれる
+    }
     if (beam.returning) {
       const owner = beam.owner;
       this.turnBeamToward(beam, owner.rect.x, owner.rect.y, BOOMERANG_TURN_RATE, delta);
@@ -1166,8 +1240,13 @@ export class MainScene extends Phaser.Scene {
     const bx = x + Math.cos(ang) * seg;
     const by = y + Math.sin(ang) * seg;
     const hit = this.enemies.find((enemy) => !enemy.dead
+      && !(beam.hitSet && beam.hitSet.has(enemy))
       && distToSegment(enemy.x, enemy.y, ax, ay, bx, by) < enemy.r + reach);
     if (hit) {
+      if (o.pierce && (hit.boss || o.attack === 'boomerang')) {
+        if (!beam.hitSet) beam.hitSet = new Set();
+        beam.hitSet.add(hit);
+      }
       this.beamHit(beam, hit, x, y, ang);
       if (!o.pierce) {
         this.killBeam(beam);
@@ -1185,9 +1264,14 @@ export class MainScene extends Phaser.Scene {
     const ey = enemy.y;
     // 当たったところにドット絵の火花（hit-spark。原点は足元なので少し下にずらす）
     this.pfx.play(hitSpark, ex, ey + 40, { palette: beam.palette, flip: Math.cos(ang) < 0, seed: Phaser.Math.Between(1, 99999) });
-    // かたい敵（ゴツゴツ）は何発か当てないとたおれない
+    // かたい敵（ギョロ目・ボス）は何発か当てないとたおれない
     if (enemy.hp > 1) this.hurtEnemy(enemy);
     else this.defeatEnemy(enemy, owner);
+    // ペンギンの氷の玉：たおれなかった敵はしばらく凍る（ボスは短め）
+    if (o.chill && !enemy.dead) {
+      enemy.frozenUntil = Math.max(enemy.frozenUntil, this.time.now + ICE_SHOT_FREEZE * (enemy.boss ? 0.5 : 1));
+      enemy.ice.setVisible(true);
+    }
     if (o.explode) this.explodeAt(ex, ey, owner);
     if (o.chain) this.chainFrom(ex, ey, owner);
     if (o.freeze) this.freezeAround(ex, ey);
@@ -1298,86 +1382,32 @@ export class MainScene extends Phaser.Scene {
       y = v.y + (side === 2 ? -m : side === 3 ? v.h + m : Phaser.Math.Between(0, v.h));
     }
 
-    const outline = 0x1d1d33;
-    const parts = [];
-    let spikes = null;
-    let spin = 0;
-    let pupilBase;
+    // 見た目は pixelfx の critters を起動時にスプライトシートに焼いたもの（bakeEnemyArt）
+    const art = this.enemyArt[type];
+    const sprite = this.add.sprite(0, art.dy, art.key).setOrigin(art.origin.x, art.origin.y)
+      .setScale(art.scale);
+    sprite.play(art.key);
+    sprite.anims.setProgress(Math.random()); // みんな同じ動きにならないよう、アニメの途中から
+    const parts = [sprite];
     let hpDots = null;
-    const mouth = this.add.graphics();
-    mouth.lineStyle(2, outline, 1);
-    const brows = this.add.graphics();
-    brows.lineStyle(2, outline, 1);
-    if (type === 'normal') {
-      // むらさきのトゲトゲおばけ（いままでの敵）
-      spikes = this.add.star(0, 0, 8, R - 2, R + 5, 0x5b2c83).setStrokeStyle(2, outline);
-      spin = 0.09;
-      parts.push(spikes, this.add.circle(0, 0, R, t.color).setStrokeStyle(2, outline));
-      parts.push(this.add.ellipse(-6, -2, 7, 9, 0xffffff), this.add.ellipse(6, -2, 7, 9, 0xffffff));
-      pupilBase = [[-6, -2], [6, -2]];
-      brows.lineBetween(-10, -9, -3, -6);
-      brows.lineBetween(10, -9, 3, -6);
-      mouth.beginPath(); mouth.moveTo(-5, 8); mouth.lineTo(-2, 6); mouth.lineTo(1, 8); mouth.lineTo(4, 6); mouth.strokePath();
-    } else if (type === 'speedy') {
-      // ビュンビュン：小さくて速いオレンジのトゲ玉（トゲが速く回る・ひとつ目）
-      spikes = this.add.star(0, 0, 5, R - 2, R + 6, 0xff004d).setStrokeStyle(2, outline);
-      spin = 0.4;
-      parts.push(spikes, this.add.circle(0, 0, R, t.color).setStrokeStyle(2, outline));
-      parts.push(this.add.ellipse(0, -1, 10, 10, 0xffffff));
-      pupilBase = [[0, -1]];
-      brows.lineBetween(-6, -8, 6, -5);
-      mouth.lineBetween(-3, 6, 3, 6);
-    } else if (type === 'tank') {
-      // ゴツゴツ：大きくておそい岩のかたまり（3 発でたおれる）
-      const pts = [[-R, -6], [-14, -R], [4, -R - 2], [R, -10], [R + 1, 8], [10, R], [-10, R - 1], [-R - 1, 8]]
-        .map(([px1, py1]) => new Phaser.Math.Vector2(px1, py1));
-      const rock = this.add.graphics();
-      rock.fillStyle(t.color, 1);
-      rock.fillPoints(pts, true);
-      rock.lineStyle(3, outline, 1);
-      rock.strokePoints(pts, true);
-      parts.push(rock);
-      const crack = this.add.graphics();
-      crack.lineStyle(2, 0x3b5a24, 1);
-      crack.lineBetween(-14, 6, -6, 12); crack.lineBetween(10, -14, 15, -6);
-      parts.push(crack);
-      parts.push(this.add.rectangle(-7, -3, 9, 7, 0xffffff), this.add.rectangle(7, -3, 9, 7, 0xffffff));
-      pupilBase = [[-7, -3], [7, -3]];
-      brows.lineStyle(4, outline, 1);
-      brows.lineBetween(-13, -10, -2, -8);
-      brows.lineBetween(13, -10, 2, -8);
-      mouth.lineBetween(-7, 10, 7, 10);
+    if (t.hp > 1 && type !== 'boss') {
       // のこり体力のつぶ（頭の上）
       hpDots = Array.from({ length: t.hp }, (_, i) => this.add.circle((i - (t.hp - 1) / 2) * 9, -R - 9, 3, 0xff004d)
         .setStrokeStyle(1, 0xffffff));
-    } else {
-      // ぷるぷるスライム / ミニスライム（スライムはたおすと 2 匹のミニスライムに分かれる）
-      const body = this.add.ellipse(0, 2, R * 2.1, R * 1.8, t.color).setStrokeStyle(2, outline);
-      const shine = this.add.ellipse(-R * 0.4, -R * 0.35, R * 0.5, R * 0.3, 0xffffff, 0.7);
-      parts.push(body, shine);
-      const s = R / 17;
-      parts.push(this.add.circle(-5 * s, 0, 3.5 * s, 0xffffff), this.add.circle(5 * s, 0, 3.5 * s, 0xffffff));
-      pupilBase = [[-5 * s, 0], [5 * s, 0]];
-      mouth.beginPath(); mouth.arc(0, 5 * s, 3 * s, 0.2, Math.PI - 0.2); mouth.strokePath();
+      parts.push(...hpDots);
     }
-    const pupils = pupilBase.map(([px0, py0]) => this.add.circle(px0, py0, type === 'mini' ? 1.6 : 2.2, 0xff004d));
-    parts.push(...pupils, brows, mouth);
-    if (hpDots) parts.push(...hpDots);
     // こおり弾で凍ったときの氷（ふだんは非表示）
-    const ice = this.add.circle(0, 0, R + 5, 0xbfefff, 0.55).setStrokeStyle(2, 0xffffff).setVisible(false);
+    const ice = this.add.circle(0, 0, R + 5, 0xbfefff, 0.4).setStrokeStyle(2, 0xffffff).setVisible(false);
     parts.push(ice);
 
-    const enemy = this.add.container(x, y, parts).setDepth(8);
+    const enemy = this.add.container(x, y, parts).setDepth(type === 'boss' ? 9 : 8);
     enemy.type = type;
     enemy.r = R;
     enemy.speed = t.speed;
     enemy.color = t.color;
     enemy.hp = t.hp;
     enemy.hpDots = hpDots;
-    enemy.spikes = spikes;
-    enemy.spin = spin;
-    enemy.pupils = pupils;
-    enemy.pupilBase = pupilBase;
+    enemy.sprite = sprite;
     enemy.ice = ice;
     enemy.frozenUntil = 0;
     enemy.wobble = Math.random() * Math.PI * 2;
@@ -1387,21 +1417,76 @@ export class MainScene extends Phaser.Scene {
     return enemy;
   }
 
-  // かたい敵にビームが当たった（体力が 1 減る。白く光って少しのけぞる）
-  hurtEnemy(enemy) {
-    enemy.hp -= 1;
+  // かたい敵（ギョロ目・ボス）にダメージ（体力が dmg 減る。白く光って少しのけぞる）
+  hurtEnemy(enemy, dmg = 1) {
+    enemy.hp -= dmg;
     if (enemy.hpDots) enemy.hpDots.forEach((d, i) => d.setFillStyle(i < enemy.hp ? 0xff004d : 0x444444));
-    const flash = this.add.circle(0, 0, enemy.r + 2, 0xffffff, 0.8);
-    enemy.add(flash);
-    this.tweens.add({ targets: flash, alpha: 0, duration: 140, onComplete: () => flash.destroy() });
-    this.tweens.add({ targets: enemy, angle: { from: Phaser.Math.Between(-12, 12), to: 0 }, duration: 160 });
+    enemy.sprite.setTintFill(0xffffff);
+    this.time.delayedCall(70, () => { if (enemy.active) this.tintEnemy(enemy); });
+    if (enemy.boss) {
+      this.updateBossBar();
+      this.tweens.add({ targets: enemy.sprite, x: { from: Phaser.Math.Between(-5, 5), to: 0 }, duration: 120 });
+    } else {
+      this.tweens.add({ targets: enemy, angle: { from: Phaser.Math.Between(-12, 12), to: 0 }, duration: 160 });
+    }
+  }
+
+  // 凍っている敵は水色、それ以外はふつうの色
+  tintEnemy(enemy) {
+    if (enemy.frozenUntil > this.time.now) enemy.sprite.setTint(0x9bdcff);
+    else enemy.sprite.clearTint();
+  }
+
+  // 敵の見た目を用意する（pixelfx の critters をスプライトシートに焼く）
+  // dy: 体の真ん中が敵の位置に来るように、足元の原点をずらす量（ゲーム px）
+  bakeEnemyArt() {
+    const S = PIXEL_SCALE;
+    const mk = (key, mod, opts, dy, scale = S) => ({ ...bakeLoop(this, key, mod, opts), dy, scale });
+    this.enemyArt = {
+      // おばけ（むらさき）
+      normal: mk('enemy-ghost', critterGhost, {
+        palette: ['#120a22', '#2a1450', '#4a2780', '#7446b4', '#a57ddc', '#d6c0ff', '#ffffff'], hover: 4,
+      }, 30),
+      // コウモリ（オレンジ）
+      speedy: mk('enemy-bat', critterBat, {
+        palette: ['#140806', '#3a1408', '#6e2a0c', '#b04a12', '#e07a1e', '#ffb04a', '#ffe0a0'],
+        eyes: ['#5a0010', '#ff004d', '#ff6a8a', '#ffffff'],
+      }, 0),
+      // ギョロ目（かたい。3 発でたおれる）
+      tank: mk('enemy-eyeball', critterEyeball, { hover: 22 }, 26),
+      // ぷるぷるスライム（ピンク）。ミニスライムは同じ絵を小さく
+      slime: mk('enemy-slime', critterSlime, {
+        palette: ['#1a0612', '#4a1030', '#8a2456', '#d04a86', '#ff77a8', '#ffb3d1', '#fff0f6'], hop: 10,
+      }, 18),
+      mini: mk('enemy-slime', critterSlime, {}, 9, S / 2),
+      // ボス：燃えるドクロ（大きく描く）
+      boss: mk('enemy-skull', critterSkull, { hover: 0, floor: false }, 0, S * 2),
+    };
   }
 
   // 敵をやっつける（ポンッとはじけて消える）
   defeatEnemy(enemy, byPlayer) {
     if (enemy.dead) return;
+    // ボスは 1 回では倒れない（体力を減らす。必殺技は大ダメージ）
+    if (enemy.boss && !enemy.finishing) {
+      const special = enemy.bySpecial;
+      enemy.bySpecial = false;
+      if (!special && enemy.hp > 1 && this.time.now < enemy.guardUntil) return;
+      const dmg = special ? BOSS_SPECIAL_DAMAGE : BOSS_HIT_DAMAGE;
+      if (enemy.hp > dmg) {
+        enemy.guardUntil = this.time.now + BOSS_GUARD;
+        this.hurtEnemy(enemy, dmg);
+        return;
+      }
+      enemy.finishing = true;
+      enemy.hp = 0;
+    }
     enemy.dead = true;
     this.enemies = this.enemies.filter((e) => e !== enemy);
+    if (enemy.boss) {
+      this.bossDefeated(enemy, byPlayer);
+      return;
+    }
     if (byPlayer) {
       byPlayer.score += 1;
       this.updateScoreText();
@@ -1422,19 +1507,8 @@ export class MainScene extends Phaser.Scene {
         this.spawnEnemy('mini', enemy.x + Math.cos(a) * 14, enemy.y + Math.sin(a) * 14);
       }
     }
-    for (let i = 0; i < 8; i += 1) {
-      const a = (Math.PI * 2 * i) / 8;
-      const dot = this.add.circle(enemy.x, enemy.y, 4, i % 2 ? enemy.color : 0xffffff).setDepth(9);
-      this.tweens.add({
-        targets: dot,
-        x: enemy.x + Math.cos(a) * 30,
-        y: enemy.y + Math.sin(a) * 30,
-        alpha: 0,
-        scale: 0.3,
-        duration: 300,
-        onComplete: () => dot.destroy(),
-      });
-    }
+    // ドット絵の「ポンッ」（pixelfx の poof。原点は足元なので、雲の真ん中が敵の位置に来るように下にずらす）
+    this.pfx.play(poof, enemy.x, enemy.y + 34 * (enemy.type === 'mini' ? 0.5 : 1), { seed: Phaser.Math.Between(1, 99999) });
     this.tweens.add({
       targets: enemy,
       scale: 1.4,
@@ -1449,8 +1523,18 @@ export class MainScene extends Phaser.Scene {
     if (this.cutinActive) return; // カットイン中は敵も止まる
     this.enemies.forEach((enemy) => {
       const frozen = enemy.frozenUntil > time;
-      if (!frozen && enemy.ice.visible) enemy.ice.setVisible(false);
-      if (frozen) return;
+      if (!frozen && enemy.ice.visible) {
+        enemy.ice.setVisible(false);
+        enemy.sprite.clearTint();
+        enemy.sprite.anims.resume();
+      }
+      if (frozen) {
+        if (!enemy.sprite.anims.isPaused) {
+          enemy.sprite.setTint(0x9bdcff);
+          enemy.sprite.anims.pause();
+        }
+        return;
+      }
       let target = null;
       let best = Infinity;
       this.players.forEach((p) => {
@@ -1461,19 +1545,219 @@ export class MainScene extends Phaser.Scene {
       if (!target || best < 1) return;
       const angle = Math.atan2(target.rect.y - enemy.y, target.rect.x - enemy.x)
         + Math.sin(time * 0.003 + enemy.wobble) * 0.6;
-      // くっつきすぎないよう、プレイヤーの近くでは止まる
-      if (best > PLAYER_SIZE) {
+      // くっつきすぎないよう、プレイヤーの近くでは止まる（ボスは少しはなれた所で止まる）
+      if (best > PLAYER_SIZE + (enemy.boss ? 100 : 0)) {
         enemy.x += Math.cos(angle) * enemy.speed * delta / 1000;
         enemy.y += Math.sin(angle) * enemy.speed * delta / 1000;
       }
-      if (enemy.spikes) enemy.spikes.angle += delta * enemy.spin;
-      const squish = enemy.type === 'slime' || enemy.type === 'mini' ? 0.14 : 0.06;
-      enemy.scaleY = 1 + Math.sin(time * 0.008 + enemy.wobble) * squish;
-      if (squish > 0.1) enemy.scaleX = 1 - Math.sin(time * 0.008 + enemy.wobble) * squish * 0.6;
-      // 目でプレイヤーをにらむ
-      const ex = Math.cos(angle) * 1.5;
-      const ey = Math.sin(angle) * 1.5;
-      enemy.pupils.forEach((pu, i) => pu.setPosition(enemy.pupilBase[i][0] + ex, enemy.pupilBase[i][1] + ey));
+      // 進む向きを向く
+      enemy.sprite.flipX = target.rect.x < enemy.x;
+      if (enemy.type === 'mini') enemy.scaleY = 1 + Math.sin(time * 0.008 + enemy.wobble) * 0.1;
+    });
+  }
+
+  // ===== ボス（ほのおドクロ大王） =====
+
+  // ボスが出てくるタイミングを見る（update から。遊んでいる間だけ呼ばれる）
+  checkBossSpawn(delta) {
+    if (this.boss || this.bossWarning || this.cutinActive || this.areaChanging) return;
+    if (this.rogue) {
+      if (this.level >= this.nextBossLevel) {
+        this.nextBossLevel += BOSS_ROGUE_EVERY;
+        this.startBossWarning();
+      }
+    } else if (this.endless) {
+      this.bossTimer -= delta;
+      if (this.bossTimer <= 0) this.startBossWarning();
+    } else if (!this.bossTimedDone && this.timeLeft <= BOSS_TIMED_AT) {
+      this.bossTimedDone = true;
+      this.startBossWarning();
+    }
+  }
+
+  // 「ボスあらわる！」の予告 → 少しして登場
+  startBossWarning() {
+    if (this.boss || this.bossWarning || this.gameOver) return;
+    this.bossWarning = true;
+    const { width } = this.scale;
+    const serial = this.areaSerial;
+    const warn = this.add.text(width / 2, 210, `⚠ BOSS ⚠\n${BOSS_NAME} あらわる！`, {
+      fontFamily: 'sans-serif', fontSize: '34px', fontStyle: 'bold', color: '#ff5a3c', align: 'center',
+      stroke: '#0b0b1a', strokeThickness: 7, lineSpacing: 4,
+    }).setOrigin(0.5).setDepth(60).setScrollFactor(0).setScale(0.4);
+    this.tweens.add({ targets: warn, scale: 1, duration: 300, ease: 'Back.Out' });
+    this.tweens.add({ targets: warn, alpha: 0.3, duration: 160, yoyo: true, repeat: 3, delay: 300 });
+    this.tweens.add({ targets: warn, alpha: 0, duration: 300, delay: BOSS_WARN_TIME + 300, onComplete: () => warn.destroy() });
+    this.cameras.main.shake(BOSS_WARN_TIME, 0.004);
+    this.time.delayedCall(BOSS_WARN_TIME, () => {
+      this.bossWarning = false;
+      if (this.gameOver || this.boss || serial !== this.areaSerial) return;
+      this.spawnBoss();
+    });
+  }
+
+  // ボスを出す（画面の中で、プレイヤーからいちばん遠い所）。test: テストパネルから
+  spawnBoss() {
+    if (this.boss) return;
+    const v = this.view();
+    const spots = [[0.25, 0.28], [0.75, 0.28], [0.25, 0.7], [0.75, 0.7], [0.5, 0.25]]
+      .map(([fx, fy]) => ({ x: v.x + v.w * fx, y: v.y + v.h * fy }));
+    const far = (pt) => Math.min(...this.players.map((p) => Phaser.Math.Distance.Between(pt.x, pt.y, p.rect.x, p.rect.y)));
+    const spot = spots.reduce((a, b) => (far(b) > far(a) ? b : a));
+    // 体力：15 秒モードは少なめ。時間無制限は出るたびに、ローグライトはレベルに合わせて多くなる
+    let hp = BOSS_TIMED_HP;
+    if (this.rogue) hp = 30 + this.level * 4;
+    else if (this.endless) hp = 30 + this.bossCount * 12;
+    this.bossCount += 1;
+    // 地面に魔法陣が開いて、そこから出てくる（spawn-portal。原点は足元）
+    this.pfx.play(spawnPortal, spot.x, spot.y + 50, {
+      palette: ['#1f0b10', '#4a1118', '#8c1d1c', '#cc3a1a', '#f2701f', '#ffae35', '#ffe27a'], seed: Phaser.Math.Between(1, 99999),
+    });
+    const boss = this.spawnEnemy('boss', spot.x, spot.y);
+    boss.boss = true;
+    boss.hp = hp;
+    boss.maxHp = hp;
+    boss.guardUntil = 0;
+    boss.attackTimer = BOSS_ATTACK_INTERVAL;
+    boss.attackStep = 0;
+    this.boss = boss;
+    this.tweens.add({ targets: boss, scale: { from: 0.2, to: 1 }, duration: 600, ease: 'Back.Out' });
+    this.createBossBar();
+  }
+
+  // 画面下のボスの体力バー
+  createBossBar() {
+    this.destroyBossBar();
+    const { x, y, w, h } = BOSS_BAR;
+    const bg = this.add.rectangle(x, y, w, h, 0x0b0b1a, 0.85).setOrigin(0, 0.5).setStrokeStyle(2, 0xffe27a);
+    const fill = this.add.rectangle(x + 2, y, w - 4, h - 4, 0xff5a3c).setOrigin(0, 0.5);
+    const label = this.add.text(x + w / 2, y - 14, `BOSS  ${BOSS_NAME}`, {
+      fontFamily: 'sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#ffe27a', stroke: '#0b0b1a', strokeThickness: 4,
+    }).setOrigin(0.5);
+    this.bossBar = { parts: [bg, fill, label], fill };
+    this.bossBar.parts.forEach((o) => o.setDepth(50).setScrollFactor(0));
+    this.updateBossBar();
+  }
+
+  updateBossBar() {
+    if (!this.bossBar || !this.boss) return;
+    const ratio = Phaser.Math.Clamp(this.boss.hp / this.boss.maxHp, 0, 1);
+    this.bossBar.fill.width = (BOSS_BAR.w - 4) * ratio;
+  }
+
+  destroyBossBar() {
+    if (!this.bossBar) return;
+    this.bossBar.parts.forEach((o) => o.destroy());
+    this.bossBar = null;
+  }
+
+  // ボスのこうげき（順番に：全方位の火の玉 → ねらい撃ち 3 連 → 手下のおばけを呼ぶ）
+  updateBoss(time, delta) {
+    const b = this.boss;
+    if (!b || b.dead || b.frozenUntil > time) return;
+    b.attackTimer -= delta;
+    if (b.attackTimer > 0) return;
+    b.attackTimer = BOSS_ATTACK_INTERVAL;
+    const step = b.attackStep % 3;
+    b.attackStep += 1;
+    // こうげきの前に口から炎がふき出す
+    this.tweens.add({ targets: b.sprite, scaleX: b.sprite.scaleX * 1.12, scaleY: b.sprite.scaleY * 0.9, duration: 120, yoyo: true });
+    if (step === 0) {
+      const off = Math.random() * Math.PI * 2;
+      for (let i = 0; i < BOSS_RING; i += 1) this.fireBossShot(b.x, b.y, off + (Math.PI * 2 * i) / BOSS_RING, BOSS_SHOT_SPEED);
+    } else if (step === 1) {
+      const target = this.players.filter((p) => !p.down)
+        .sort((p, q) => Phaser.Math.Distance.Between(b.x, b.y, p.rect.x, p.rect.y) - Phaser.Math.Distance.Between(b.x, b.y, q.rect.x, q.rect.y))[0];
+      if (!target) return;
+      const base = Math.atan2(target.rect.y - b.y, target.rect.x - b.x);
+      [-0.22, 0, 0.22].forEach((d, k) => this.time.delayedCall(k * 90, () => {
+        if (!b.dead && !this.gameOver) this.fireBossShot(b.x, b.y, base + d, BOSS_SHOT_SPEED * 1.35);
+      }));
+    } else {
+      // 手下（おばけ 2 体）を呼ぶ。多すぎるときは代わりに火の玉
+      if (this.enemies.length < (this.rogue ? 30 : ENEMY_MAX + 2)) {
+        [-1, 1].forEach((side) => {
+          const x = b.x + side * 70;
+          const y = b.y + 30;
+          this.pfx.play(poof, x, y + 34, { seed: Phaser.Math.Between(1, 99999) });
+          this.spawnEnemy('normal', x, y);
+        });
+      } else {
+        const off = Math.random() * Math.PI * 2;
+        for (let i = 0; i < BOSS_RING / 2; i += 1) this.fireBossShot(b.x, b.y, off + (Math.PI * 4 * i) / BOSS_RING, BOSS_SHOT_SPEED);
+      }
+    }
+  }
+
+  // ボスの火の玉（pixelfx の plasma-shot を炎の色で）
+  fireBossShot(x, y, angle, speed) {
+    if (this.bossShots.length >= BOSS_SHOT_MAX) return;
+    const shot = {
+      x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
+      fx: this.pfx.play(plasmaShot, x, y, { palette: EXPLODE_PALETTE, size: 4, angle, seed: Phaser.Math.Between(1, 99999) }),
+    };
+    this.bossShots.push(shot);
+  }
+
+  // 火の玉を動かす。プレイヤーに当たると 1 ダメージ（無敵中は消えるだけ）
+  updateBossShots(time, delta) {
+    if (this.cutinActive || this.bossShots.length === 0) return;
+    const v = this.view();
+    this.bossShots = this.bossShots.filter((s) => {
+      s.x += s.vx * delta / 1000;
+      s.y += s.vy * delta / 1000;
+      s.fx.move(s.x, s.y, Math.atan2(s.vy, s.vx));
+      const hitP = this.players.find((p) => !p.down
+        && Phaser.Math.Distance.Between(s.x, s.y, p.rect.x, p.rect.y) < BOSS_SHOT_R + PLAYER_SIZE / 2 - 2);
+      if (hitP) {
+        this.pfx.play(hitSpark, s.x, s.y + 40, { palette: EXPLODE_PALETTE, seed: Phaser.Math.Between(1, 99999) });
+        this.damagePlayer(hitP, [], time);
+      }
+      const out = s.x < v.x - 60 || s.x > v.x + v.w + 60 || s.y < v.y - 60 || s.y > v.y + v.h + 60;
+      if (hitP || out) {
+        s.fx.remove();
+        return false;
+      }
+      return true;
+    });
+  }
+
+  clearBossShots() {
+    this.bossShots.forEach((s) => s.fx.remove());
+    this.bossShots = [];
+  }
+
+  // ボスをたおした（大爆発 + ボーナス）
+  bossDefeated(boss, byPlayer) {
+    this.boss = null;
+    this.destroyBossBar();
+    this.clearBossShots();
+    this.bossTimer = BOSS_ENDLESS_FIRST;
+    if (byPlayer) {
+      byPlayer.score += BOSS_SCORE;
+      this.updateScoreText();
+      this.addSpecial(byPlayer, 3);
+    }
+    if (this.rogue) this.addXp(ROGUE_XP.boss);
+    this.spawnItem(boss.x, boss.y, 'heal', 3);
+    const x = boss.x;
+    const y = boss.y;
+    [0, 160, 320].forEach((d, i) => this.time.delayedCall(d, () => {
+      this.pfx.play(plasmaExplosion, x + (i - 1) * 30, y + (i === 1 ? -20 : 10), {
+        palette: EXPLODE_PALETTE, accent: EXPLODE_ACCENT, seed: Phaser.Math.Between(1, 99999),
+      });
+    }));
+    this.time.delayedCall(200, () => this.pfx.play(cartoonPow, x, y + 40, { seed: Phaser.Math.Between(1, 99999) }));
+    this.cameras.main.shake(500, 0.014);
+    this.cameras.main.flash(180, 255, 220, 160);
+    const { width } = this.scale;
+    const msg = this.add.text(width / 2, 230, `BOSS たおした！  +${BOSS_SCORE}`, {
+      fontFamily: 'sans-serif', fontSize: '36px', fontStyle: 'bold', color: '#ffe27a', stroke: '#0b0b1a', strokeThickness: 7,
+    }).setOrigin(0.5).setDepth(60).setScrollFactor(0).setScale(0.4);
+    this.tweens.add({ targets: msg, scale: 1, duration: 350, ease: 'Back.Out' });
+    this.tweens.add({ targets: msg, alpha: 0, y: 200, duration: 500, delay: 1400, onComplete: () => msg.destroy() });
+    this.tweens.add({
+      targets: boss, scale: 1.5, alpha: 0, angle: 20, duration: 450, ease: 'Quad.In', onComplete: () => boss.destroy(),
     });
   }
 
@@ -1662,11 +1946,12 @@ export class MainScene extends Phaser.Scene {
       { label: '敵 +5', color: 0x8e44ad, tap: () => this.spawnTestEnemies(5) },
       { label: '必殺MAX', color: 0xffcc00, tap: () => this.players.forEach((p) => this.addSpecial(p, SPECIAL_MAX)) },
       { label: '体力MAX', color: 0xff3b5c, tap: () => this.healAll() },
+      { label: 'ボス', color: 0xff8a2a, tap: () => { this.toggleTestPanel(); this.startBossWarning(); } },
       { label: '閉じる', color: 0xffffff, tap: () => this.toggleTestPanel() },
     ];
     bottom.forEach((b, i) => {
-      const x = 75 + i * 130;
-      makeBtn(x, 400, 120, 40, b.color, b.tap);
+      const x = 68 + i * 111;
+      makeBtn(x, 400, 104, 40, b.color, b.tap);
       panel.add(this.add.text(x, 400, b.label, { ...font, fontSize: '16px', fontStyle: 'bold' }).setOrigin(0.5));
     });
     panel.add(this.add.text(400, 455, '効果は参加中のプレイヤー全員に付きます。T / Esc / 「閉じる」でパネルを閉じて遊べます', {
@@ -1725,22 +2010,28 @@ export class MainScene extends Phaser.Scene {
       const { width, height } = this.scale;
       for (let ay = 0; ay < WORLD_ROWS; ay += 1) {
         for (let ax = 0; ax < WORLD_COLS; ax += 1) {
-          this.add.image(ax * width, ay * height, ensureAreaTexture(this, ax, ay, { arrows: false })).setOrigin(0).setDepth(-20);
+          this.add.image(ax * width, ay * height, ensureAreaTexture(this, ax, ay, { arrows: false })).setOrigin(0).setScale(BG_PIXEL).setDepth(-20);
         }
       }
     } else {
       const key = ensureAreaTexture(this, this.area.x, this.area.y);
-      this.bgImage = this.add.image(0, 0, key).setOrigin(0).setDepth(-20);
+      this.bgImage = this.add.image(0, 0, key).setOrigin(0).setScale(BG_PIXEL).setDepth(-20);
     }
+    // ひらひら飛ぶ光るちょうちょ（pixelfx の critters/butterfly をスプライトシートに焼いたもの。2 色）
     this.butterflies = [];
-    const colors = [0xffffff, 0xffe14d, 0xff9ebb, 0x9fd8ff];
+    const arts = [
+      bakeLoop(this, 'bg-butterfly', critterButterfly, {}),
+      bakeLoop(this, 'bg-butterfly-pink', critterButterfly, {
+        palette: ['#1a0612', '#4a1030', '#8a2456', '#d04a86', '#ff77a8', '#ffb3d1', '#fff0f6'],
+      }),
+    ];
     for (let i = 0; i < 5; i += 1) {
-      const color = colors[i % colors.length];
-      const wingL = this.add.ellipse(-3, 0, 6, 8, color).setStrokeStyle(1, 0x1d1d33, 0.6);
-      const wingR = this.add.ellipse(3, 0, 6, 8, color).setStrokeStyle(1, 0x1d1d33, 0.6);
-      const b = this.add.container(Phaser.Math.Between(40, 760), Phaser.Math.Between(40, 560), [wingL, wingR]).setDepth(-5);
+      const art = arts[i % arts.length];
+      const b = this.add.sprite(Phaser.Math.Between(40, 760), Phaser.Math.Between(40, 560), art.key)
+        .setOrigin(art.origin.x, art.origin.y).setScale(PIXEL_SCALE / 2).setDepth(-5).setAlpha(0.9);
+      b.play(art.key);
+      b.anims.setProgress(Math.random());
       if (this.rogue) b.setScrollFactor(0); // シームレスなマップでは画面の中を飛ぶ
-      b.wings = [wingL, wingR];
       b.vx = Phaser.Math.FloatBetween(-30, 30);
       b.vy = Phaser.Math.FloatBetween(-20, 20);
       b.phase = Math.random() * 10;
@@ -1763,8 +2054,7 @@ export class MainScene extends Phaser.Scene {
       if (b.y < 10 || b.y > height - 10) b.vy = -b.vy;
       b.x = Phaser.Math.Clamp(b.x, 10, width - 10);
       b.y = Phaser.Math.Clamp(b.y, 10, height - 10);
-      const flap = Math.abs(Math.sin(t * 0.025 + b.phase));
-      b.wings.forEach((w) => { w.scaleX = 0.25 + flap * 0.75; });
+      b.flipX = b.vx < 0;
     });
   }
 
@@ -1785,7 +2075,7 @@ export class MainScene extends Phaser.Scene {
       }
     }
     this.areaNameText = this.add.text(right, top + WORLD_ROWS * (cell * 0.75 + gap) + 2, '', {
-      fontFamily: 'sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#ffffff', stroke: '#1d2b10', strokeThickness: 3,
+      fontFamily: 'sans-serif', fontSize: '13px', fontStyle: 'bold', color: '#ffffff', stroke: '#0b0b1a', strokeThickness: 3,
     }).setOrigin(1, 0).setDepth(50);
     this.visited = new Set([`${this.area.x},${this.area.y}`]);
     this.updateMinimap();
@@ -1870,6 +2160,13 @@ export class MainScene extends Phaser.Scene {
   clearField() {
     this.enemies.forEach((e) => { e.dead = true; e.destroy(); });
     this.enemies = [];
+    // ボスもいなくなる（しばらくするとまた出てくる）
+    if (this.boss) {
+      this.boss = null;
+      this.destroyBossBar();
+      this.bossTimer = Math.min(this.bossTimer, 15000);
+    }
+    this.clearBossShots();
     this.beams.forEach((b) => this.killBeam(b));
     this.beams = [];
     this.items.forEach((it) => it.destroy());
@@ -2847,6 +3144,9 @@ export class MainScene extends Phaser.Scene {
     });
     this.updateBeams(time, delta);
     this.updateEnemies(time, delta);
+    this.checkBossSpawn(delta);
+    if (!this.cutinActive) this.updateBoss(time, delta);
+    this.updateBossShots(time, delta);
     this.updateSatellites(time);
     this.updateItems(time, delta);
     this.updateBackground(delta);
