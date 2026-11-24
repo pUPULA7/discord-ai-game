@@ -170,6 +170,45 @@ const SKILL_GUARD = 300; // スキルの動きの間（+ この時間）はダ�
 // マップ移動（画面の端から出るととなりのエリアへ）
 const AREA_FADE_TIME = 160; // 暗転の時間（ミリ秒）
 
+// ローグライトモード（敵をたおして経験値 → レベルアップ → スキルをえらぶ。マップはシームレス）
+const ROGUE_XP = { normal: 1, speedy: 1, tank: 3, slime: 2, mini: 1 }; // 敵の種類ごとの経験値
+const ROGUE_SKILL_MAX = 5; // スキルの最大レベル
+const ROGUE_CHOICES = 3; // レベルアップでえらべるスキルの数
+const XP_BAR = { x: 250, y: 536, w: 290, h: 12 }; // 画面下（必殺ゲージの上）の経験値バー
+// ローグライトのスキル（レベル 1〜5。2 人のときは 2 人ともに効く）
+const ROGUE_SKILLS = [
+  {
+    id: 'multi', name: 'マルチショット', mark: '多', color: 0xff9a3c,
+    desc: (lv) => ['ビームが 2 本並ぶ（ツイン）', 'うしろにも撃つ', 'よこにも撃つ', 'ビームが長くなる（ロング）', '8 方向に撃つ（全方位）'][lv - 1],
+  },
+  { id: 'orbit', name: 'えいせい', mark: '衛', color: 0x7ee8ff, desc: (lv) => `まわりを回る玉が ${lv + 1} 個` },
+  {
+    id: 'thunder', name: 'かみなり', mark: '雷', color: 0xffe14d,
+    desc: (lv) => `${(rogueThunderInterval(lv) / 1000).toFixed(1)} 秒ごとに近くの敵へ雷（${lv} 体まで連鎖）`,
+  },
+  { id: 'speed', name: 'はやあし', mark: '足', color: 0x7dffb0, desc: (lv) => `移動の速さ +${lv * 10}%` },
+  { id: 'rapid', name: 'ラピッド', mark: '連', color: 0xff77a8, desc: (lv) => `ビームの連射の間隔 -${lv * 12}%` },
+  {
+    id: 'bomb', name: 'ばくはつ', mark: '爆', color: 0xff5533,
+    desc: (lv) => (lv === 1 ? 'ビームが当たると爆発する' : `爆発の大きさ +${(lv - 1) * 20}%`),
+  },
+  { id: 'cool', name: 'クールダウン', mark: '冷', color: 0x8fb8ff, desc: (lv) => `キャラのスキルのクールタイム -${lv * 12}%` },
+  {
+    id: 'regen', name: 'リジェネ', mark: '癒', color: 0xff9ebb,
+    desc: (lv) => `${rogueRegenInterval(lv) / 1000} 秒ごとに体力 +1（とったときも +1）`,
+  },
+];
+const ROGUE_HEAL_CHOICE = { id: 'heal', name: '体力 全回復', mark: '♥', color: 0xff5c8a, desc: () => '体力を 5 まで回復する' };
+// マルチショットのレベルごとに付くビームの性質（アイテムと同じ種類）
+const MULTI_GRANTS = ['twin', 'back', 'side', 'long', 'ring'];
+
+function rogueThunderInterval(lv) { return 4000 - (lv - 1) * 500; }
+function rogueRegenInterval(lv) { return 25000 - (lv - 1) * 3000; }
+function rogueXpToNext(level) { return 2 + level * 3; }
+// レベルに合わせて敵が増える（出てくる間隔・同時に出る数）
+function rogueSpawnInterval(level) { return Math.max(380, 1400 - (level - 1) * 80); }
+function rogueEnemyMax(level) { return Math.min(30, ENEMY_MAX + (level - 1) * 2); }
+
 // 点 (px, py) と線分 (ax, ay)-(bx, by) の距離
 function distToSegment(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
@@ -193,7 +232,9 @@ export class MainScene extends Phaser.Scene {
 
   // TitleScene から { endless: true } が来たら「時間無制限モード」
   init(data) {
-    this.endless = !!(data && data.endless);
+    // { rogue: true } は「ローグライトモード」（時間無制限 + レベルアップ + シームレスなマップ）
+    this.rogue = !!(data && data.rogue);
+    this.endless = this.rogue || !!(data && data.endless);
     // TitleScene でえらんだキャラ（[1P, 2P]）。無ければ 1P = ねこ、2P = うさぎ
     const chars = data && Array.isArray(data.chars) ? data.chars : [];
     this.charIds = [0, 1].map((i) => (CHARACTER_IDS.includes(chars[i]) ? chars[i] : CHARACTER_IDS[i]));
@@ -206,6 +247,15 @@ export class MainScene extends Phaser.Scene {
     this.area = { ...START_AREA };
     this.areaSerial = 0; // エリアを移動するたびに +1（移動前の演出の続きを止める用）
     this.areaChanging = false;
+    // マップの大きさ。ローグライトモードは 3 × 3 エリアを 1 枚につなげた広いマップ（カメラがプレイヤーを追いかける）
+    this.worldW = this.rogue ? width * WORLD_COLS : width;
+    this.worldH = this.rogue ? height * WORLD_ROWS : height;
+    this.physics.world.setBounds(0, 0, this.worldW, this.worldH);
+    const cam = this.cameras.main;
+    cam.setBounds(0, 0, this.worldW, this.worldH);
+    const startX = this.rogue ? width * START_AREA.x + width / 2 : width / 2;
+    const startY = this.rogue ? height * START_AREA.y + height / 2 : height / 2;
+    cam.centerOn(startX, startY);
 
     // 背景（地上のマップ）
     this.createBackground();
@@ -214,7 +264,7 @@ export class MainScene extends Phaser.Scene {
     this.pfx = new PixelFxLayer(this);
 
     // 1P（最初からいる）。2P は 2P 用のキーを押すと参加する
-    this.players = [this.createPlayer(0, width / 2, height / 2, 0)];
+    this.players = [this.createPlayer(0, startX, startY, 0)];
     this.beams = [];
     this.enemies = [];
     this.items = [];
@@ -284,17 +334,19 @@ export class MainScene extends Phaser.Scene {
     this.touchBeamDown = false;
 
     this.isTouch = isTouchDevice(this.game);
-    const helpText = this.isTouch
+    const rogueHelp = this.rogue ? (this.isTouch ? '\nレベルアップしたらカードをタップしてスキルをえらぶ' : '\nローグライト: 敵をたおしてレベルアップ → 1 / 2 / 3 キーでスキルをえらぶ') : '';
+    const helpText = (this.isTouch
       ? 'スティックで移動（画面の端からとなりのエリアへ）　「加速」で加速　「色」で色チェンジ　「ビーム」で発射　「スキル」でにゃんこ流星群　「必殺」で必殺技'
       : '1P: 矢印/WASD 移動　左シフト 加速　スペース 色　Z ビーム　C スキル　X 必殺\n'
-        + '2P(押すと参加): IJKL 移動 右シフト 加速 O 色 U ビーム H スキル P 必殺';
+        + '2P(押すと参加): IJKL 移動 右シフト 加速 O 色 U ビーム H スキル P 必殺') + rogueHelp;
+    const helpShown = this.rogue ? helpText.replace('（画面の端からとなりのエリアへ）', '') : helpText;
 
     // スマホのときだけタッチ操作 UI を出す（1P を操作）
     this.stickVector = new Phaser.Math.Vector2(0, 0);
     this.touchDashDown = false;
     if (this.isTouch) this.createTouchControls();
 
-    const help = this.add.text(12, 12, helpText, {
+    const help = this.add.text(12, 12, helpShown, {
       fontFamily: 'sans-serif',
       fontSize: '16px',
       color: '#ffffff',
@@ -334,6 +386,7 @@ export class MainScene extends Phaser.Scene {
       delay: ENEMY_SPAWN_INTERVAL,
       loop: true,
       callback: () => {
+        if (this.rogue) return; // ローグライトモードはレベルに合わせて update の中で出す（rogueSpawn）
         if (this.enemies.length < ENEMY_MAX && !this.cutinActive && !this.gameOver && !this.countdownActive
           && !this.areaChanging) this.spawnEnemy();
       },
@@ -342,8 +395,282 @@ export class MainScene extends Phaser.Scene {
     // のこり時間・スコア（右上）とカウントダウン
     this.createTimerUI();
     this.createMinimap();
+    if (this.rogue) this.createRogue();
     this.cameras.main.fadeIn(250, 0, 0, 0);
     this.startCountdown();
+  }
+
+  // 今カメラに映っている範囲（ワールド座標）。ふつうのモードはいつも 0, 0, 800, 600
+  view() {
+    const cam = this.cameras.main;
+    return { x: cam.scrollX, y: cam.scrollY, w: this.scale.width, h: this.scale.height };
+  }
+
+  // ===== ローグライトモード =====
+
+  createRogue() {
+    this.level = 1;
+    this.xp = 0;
+    this.pendingLevelUps = 0;
+    this.levelUpActive = false;
+    this.rogueSkills = {}; // { スキルの id: レベル }（2 人のときは 2 人で共通）
+    this.rogueGrants = new Set(); // スキルで付いたビームの性質（アイテムと同じ種類。ずっと続く）
+    this.rogueSpawnAcc = 0;
+    // UI（カメラが動いても画面に固定する。depth 50〜52 と 100 以上は UI として扱う → fixUiToScreen）
+    this.events.on('prerender', this.fixUiToScreen, this);
+    const font = { fontFamily: 'sans-serif', stroke: '#0b1030', strokeThickness: 3 };
+    this.xpFrame = this.add.rectangle(XP_BAR.x, XP_BAR.y, XP_BAR.w, XP_BAR.h, 0x0b1030, 0.75)
+      .setOrigin(0, 0.5).setStrokeStyle(2, 0xffffff, 0.8).setDepth(50);
+    this.xpFill = this.add.rectangle(XP_BAR.x + 2, XP_BAR.y, 0, XP_BAR.h - 4, 0x7ee8ff).setOrigin(0, 0.5).setDepth(51);
+    this.xpText = this.add.text(XP_BAR.x + XP_BAR.w / 2, XP_BAR.y, '', { ...font, fontSize: '11px', fontStyle: 'bold', color: '#ffffff' })
+      .setOrigin(0.5).setDepth(52);
+    this.levelText = this.add.text(XP_BAR.x - 6, XP_BAR.y, '', { ...font, fontSize: '17px', fontStyle: 'bold', color: '#7ee8ff' })
+      .setOrigin(1, 0.5).setDepth(52);
+    this.rogueSkillText = this.add.text(788, 184, '', {
+      ...font, fontSize: '13px', fontStyle: 'bold', color: '#ffffff', align: 'right', lineSpacing: 2,
+    }).setOrigin(1, 0).setDepth(50);
+    // レベルアップのカード：1 / 2 / 3 キー（クリック・タップでも）
+    ['ONE', 'TWO', 'THREE'].forEach((k, i) => this.input.keyboard.on(`keydown-${k}`, (event) => {
+      if (!event.repeat) this.chooseLevelUp(i);
+    }));
+    this.updateRogueUI();
+  }
+
+  // UI を画面に固定する（カメラがスクロールしても動かない）
+  fixUiToScreen() {
+    this.children.list.forEach((o) => {
+      if (o.scrollFactorX !== 0 && (o.depth >= 100 || (o.depth >= 50 && o.depth < 60))) o.setScrollFactor(0);
+    });
+  }
+
+  rogueLv(id) {
+    return (this.rogueSkills && this.rogueSkills[id]) || 0;
+  }
+
+  // アイテムの効果 + ローグライトのスキルで付いた効果
+  hasEffect(player, type) {
+    return this.hasPower(player, type) || (this.rogueGrants ? this.rogueGrants.has(type) : false);
+  }
+
+  updateRogueUI() {
+    if (!this.rogue) return;
+    const need = rogueXpToNext(this.level);
+    this.levelText.setText(`Lv ${this.level}`);
+    this.xpText.setText(`けいけんち ${this.xp} / ${need}`);
+    this.xpFill.setSize(((XP_BAR.w - 4) * Math.min(1, this.xp / need)), XP_BAR.h - 4);
+    const lines = ROGUE_SKILLS.filter((sk) => this.rogueLv(sk.id) > 0)
+      .map((sk) => `${sk.name} Lv${this.rogueLv(sk.id)}${this.rogueLv(sk.id) >= ROGUE_SKILL_MAX ? '(MAX)' : ''}`);
+    this.rogueSkillText.setText(lines.length ? ['スキル', ...lines].join('\n') : '');
+  }
+
+  // 敵をたおしたら経験値。たまったらレベルアップ（いくつか同時に上がったら順番にえらぶ）
+  addXp(n) {
+    if (!this.rogue || this.gameOver) return;
+    this.xp += n;
+    while (this.xp >= rogueXpToNext(this.level)) {
+      this.xp -= rogueXpToNext(this.level);
+      this.level += 1;
+      this.pendingLevelUps += 1;
+    }
+    this.updateRogueUI();
+  }
+
+  // レベルアップ画面を開く（ゲームは止まる）。まだ MAX でないスキルから 3 つ（足りなければ「体力 全回復」）
+  openLevelUp() {
+    this.pendingLevelUps -= 1;
+    this.levelUpActive = true;
+    this.levelUpStart = this.time.now;
+    this.physics.pause();
+    this.time.paused = true; // 流れ星などの予約もいったん止める
+    this.players.forEach((p) => p.rect.body.setVelocity(0, 0));
+    const pool = Phaser.Utils.Array.Shuffle(ROGUE_SKILLS.filter((sk) => this.rogueLv(sk.id) < ROGUE_SKILL_MAX));
+    const choices = pool.slice(0, ROGUE_CHOICES);
+    while (choices.length < ROGUE_CHOICES) choices.push(ROGUE_HEAL_CHOICE);
+    this.levelUpChoices = choices;
+
+    const { width, height } = this.scale;
+    const objs = [];
+    const shade = this.add.rectangle(width / 2, height / 2, width, height, 0x0b1030, 0.6).setDepth(280).setInteractive();
+    objs.push(shade);
+    const title = this.add.text(width / 2, 112, `レベルアップ！  Lv ${this.level - this.pendingLevelUps}`, {
+      fontFamily: 'sans-serif', fontSize: '40px', fontStyle: 'bold', color: '#7ee8ff', stroke: '#1d1d33', strokeThickness: 8,
+    }).setOrigin(0.5).setDepth(282).setScale(0.4);
+    this.tweens.add({ targets: title, scale: 1, duration: 300, ease: 'Back.Out' });
+    objs.push(title);
+    objs.push(this.add.text(width / 2, 160, this.isTouch ? 'スキルをえらんでね（タップ）' : 'スキルをえらんでね（1 / 2 / 3 キー・クリック）', {
+      fontFamily: 'sans-serif', fontSize: '18px', fontStyle: 'bold', color: '#ffffff', stroke: '#1d1d33', strokeThickness: 5,
+    }).setOrigin(0.5).setDepth(282));
+    choices.forEach((sk, i) => {
+      const cx = width / 2 + (i - 1) * 245;
+      const cy = 340;
+      const lv = sk.id === 'heal' ? 0 : this.rogueLv(sk.id);
+      const card = this.add.rectangle(cx, cy, 220, 250, 0xfffaf0, 0.97).setStrokeStyle(5, sk.color).setDepth(281)
+        .setInteractive({ useHandCursor: true });
+      card.on('pointerover', () => card.setFillStyle(0xfff1c9, 1));
+      card.on('pointerout', () => card.setFillStyle(0xfffaf0, 0.97));
+      card.on('pointerdown', () => this.chooseLevelUp(i));
+      const parts = [
+        card,
+        this.add.text(cx - 96, cy - 112, `${i + 1}`, {
+          fontFamily: 'sans-serif', fontSize: '20px', fontStyle: 'bold', color: '#9a8f86',
+        }).setDepth(282),
+        this.add.circle(cx, cy - 62, 34, sk.color).setStrokeStyle(4, 0xffffff).setDepth(282),
+        this.add.text(cx, cy - 62, sk.mark, {
+          fontFamily: 'sans-serif', fontSize: '32px', fontStyle: 'bold', color: '#ffffff', stroke: '#1d1d33', strokeThickness: 5,
+        }).setOrigin(0.5).setDepth(283),
+        this.add.text(cx, cy - 6, sk.name, {
+          fontFamily: 'sans-serif', fontSize: '22px', fontStyle: 'bold', color: '#33203a',
+        }).setOrigin(0.5).setDepth(282),
+        this.add.text(cx, cy + 26, sk.id === 'heal' ? '' : (lv === 0 ? 'NEW!  Lv 1' : `Lv ${lv} → ${lv + 1}`), {
+          fontFamily: 'sans-serif', fontSize: '17px', fontStyle: 'bold', color: lv === 0 ? '#ff4f8b' : '#2a7de1',
+        }).setOrigin(0.5).setDepth(282),
+        this.add.text(cx, cy + 70, sk.desc(lv + 1), {
+          fontFamily: 'sans-serif', fontSize: '15px', color: '#33203a', align: 'center',
+          wordWrap: { width: 190, useAdvancedWrap: true },
+        }).setOrigin(0.5).setDepth(282),
+      ];
+      parts.forEach((o) => { o.setAlpha(0); o.y += 30; });
+      this.tweens.add({ targets: parts, alpha: 1, y: '-=30', duration: 260, delay: 80 + i * 90, ease: 'Back.Out' });
+      objs.push(...parts);
+    });
+    this.levelUpObjs = objs;
+    // うっかり連打でえらばないよう、少しだけ待ってから受け付ける
+    this.levelUpReadyAt = this.time.now + 350;
+  }
+
+  chooseLevelUp(i) {
+    if (!this.levelUpActive || this.time.now < this.levelUpReadyAt) return;
+    const sk = this.levelUpChoices[i];
+    if (!sk) return;
+    if (sk.id === 'heal') {
+      this.players.forEach((p) => { if (!p.down) this.healPlayer(p, { x: p.rect.x, y: p.rect.y, heal: PLAYER_MAX_HP, destroy() {} }); });
+    } else {
+      const lv = this.rogueLv(sk.id) + 1;
+      this.rogueSkills[sk.id] = lv;
+      if (sk.id === 'multi') MULTI_GRANTS.slice(0, lv).forEach((t) => this.rogueGrants.add(t));
+      if (sk.id === 'bomb') this.rogueGrants.add('explode');
+      if (sk.id === 'regen') {
+        this.players.forEach((p) => {
+          if (!p.down) this.healPlayer(p, { x: p.rect.x, y: p.rect.y, heal: 1, destroy() {} });
+          p.nextRegenAt = this.time.now + rogueRegenInterval(lv);
+        });
+      }
+    }
+    this.levelUpObjs.forEach((o) => o.destroy());
+    this.levelUpObjs = null;
+    // 止めていた時間の分だけ、時間で切れるもの（アイテム効果・クールタイム・凍る時間など）をのばす
+    const paused = this.time.now - this.levelUpStart;
+    this.players.forEach((p) => {
+      Object.keys(p.powers).forEach((t) => { if (p.powers[t] !== Infinity) p.powers[t] += paused; });
+      p.skillReadyAt += paused;
+      p.invincibleUntil += paused;
+      p.guardUntil += paused;
+      if (p.nextThunderAt) p.nextThunderAt += paused;
+      if (p.nextRegenAt && sk.id !== 'regen') p.nextRegenAt += paused;
+    });
+    this.items.forEach((it) => { it.expireAt += paused; });
+    this.enemies.forEach((e) => { if (e.frozenUntil) e.frozenUntil += paused; });
+    this.levelUpActive = false;
+    this.time.paused = false;
+    this.physics.resume();
+    // スキル名をプレイヤーの頭の上に出す
+    const p1 = this.players[0];
+    const shout = this.add.text(p1.rect.x, p1.rect.y - 50, sk.id === 'heal' ? sk.name : `${sk.name} Lv${this.rogueLv(sk.id)}!`, {
+      fontFamily: 'sans-serif', fontSize: '20px', fontStyle: 'bold',
+      color: Phaser.Display.Color.IntegerToColor(sk.color).rgba, stroke: '#1d1d33', strokeThickness: 6,
+    }).setOrigin(0.5).setDepth(60);
+    this.tweens.add({ targets: shout, y: shout.y - 40, alpha: 0, duration: 900, delay: 400, onComplete: () => shout.destroy() });
+    this.updateRogueUI();
+  }
+
+  // ローグライトモードの毎フレームの処理（カメラ・エリア・敵の出現・かみなり・リジェネ）
+  updateRogue(time, delta) {
+    // カメラ：生きているプレイヤーの真ん中を追いかける（2 人のときは画面から出ないようにする）
+    const alive = this.players.filter((p) => !p.down);
+    const list = alive.length ? alive : this.players;
+    const tx = list.reduce((s2, p) => s2 + p.rect.x, 0) / list.length;
+    const ty = list.reduce((s2, p) => s2 + p.rect.y, 0) / list.length;
+    const cam = this.cameras.main;
+    const k = Math.min(1, delta * 0.012);
+    const { width, height } = this.scale;
+    cam.setScroll(
+      Phaser.Math.Clamp(cam.scrollX + (tx - width / 2 - cam.scrollX) * k, 0, this.worldW - width),
+      Phaser.Math.Clamp(cam.scrollY + (ty - height / 2 - cam.scrollY) * k, 0, this.worldH - height),
+    );
+    // 今いるエリア（1P の位置）。新しいエリアに入ったら名前を出す
+    const p1 = this.players[0];
+    const ax = Phaser.Math.Clamp(Math.floor(p1.rect.x / width), 0, WORLD_COLS - 1);
+    const ay = Phaser.Math.Clamp(Math.floor(p1.rect.y / height), 0, WORLD_ROWS - 1);
+    if (ax !== this.area.x || ay !== this.area.y) {
+      this.area = { x: ax, y: ay };
+      this.visited.add(`${ax},${ay}`);
+      this.updateMinimap();
+      this.showAreaName();
+    }
+    if (this.cutinActive) return;
+    // 敵：レベルが上がるほど早く・たくさん出る。画面から遠くはなれた敵は消す
+    this.rogueSpawnAcc += delta;
+    const interval = rogueSpawnInterval(this.level);
+    if (this.rogueSpawnAcc >= interval) {
+      this.rogueSpawnAcc -= interval;
+      if (this.enemies.length < rogueEnemyMax(this.level)) this.spawnEnemy();
+    }
+    const v = this.view();
+    this.enemies.forEach((e) => {
+      if (!e.dead && (e.x < v.x - 500 || e.x > v.x + v.w + 500 || e.y < v.y - 500 || e.y > v.y + v.h + 500)) {
+        e.dead = true;
+        e.destroy();
+      }
+    });
+    this.enemies = this.enemies.filter((e) => !e.dead);
+    // かみなり・リジェネ（スキル）
+    const thunder = this.rogueLv('thunder');
+    const regen = this.rogueLv('regen');
+    this.players.forEach((p) => {
+      if (p.down) return;
+      if (thunder > 0) {
+        if (!p.nextThunderAt) p.nextThunderAt = time + rogueThunderInterval(thunder);
+        if (time >= p.nextThunderAt) {
+          p.nextThunderAt = time + rogueThunderInterval(thunder);
+          this.rogueThunder(p, thunder);
+        }
+      }
+      if (regen > 0) {
+        if (!p.nextRegenAt) p.nextRegenAt = time + rogueRegenInterval(regen);
+        if (time >= p.nextRegenAt) {
+          p.nextRegenAt = time + rogueRegenInterval(regen);
+          if (p.hp < PLAYER_MAX_HP) this.healPlayer(p, { x: p.rect.x, y: p.rect.y, heal: 1, destroy() {} });
+        }
+      }
+    });
+  }
+
+  // かみなり：画面の中の近い敵に空から雷が落ち、lv 体まで連鎖する
+  rogueThunder(player, lv) {
+    const v = this.view();
+    let fx = player.rect.x;
+    let fy = player.rect.y - 400; // 1 体目は空から
+    let range = 420;
+    for (let i = 0; i < lv; i += 1) {
+      let target = null;
+      let best = range;
+      const ox = i === 0 ? player.rect.x : fx;
+      const oy = i === 0 ? player.rect.y : fy;
+      this.enemies.forEach((e) => {
+        if (e.dead || e.x < v.x || e.x > v.x + v.w || e.y < v.y || e.y > v.y + v.h) return;
+        const d = Phaser.Math.Distance.Between(ox, oy, e.x, e.y);
+        if (d < best) { best = d; target = e; }
+      });
+      if (!target) return;
+      this.pfx.play(zapHit, target.x, target.y, {
+        angle: Math.atan2(target.y - fy, target.x - fx), seed: Phaser.Math.Between(1, 99999),
+      });
+      if (i === 0) this.cameras.main.shake(90, 0.004);
+      fx = target.x;
+      fy = target.y;
+      range = CHAIN_RANGE;
+      this.defeatEnemy(target, player);
+    }
   }
 
   // 右上（テストボタンの下）に のこり時間 と SCORE を出す
@@ -457,7 +784,11 @@ export class MainScene extends Phaser.Scene {
   joinP2() {
     if (this.players[1]) return this.players[1];
     const { width, height } = this.scale;
-    const p2 = this.createPlayer(1, width / 2 + 80, height / 2, P2_START_COLOR_INDEX);
+    // ローグライトモードは 1P のとなりに出る
+    const p1 = this.players[0];
+    const p2x = this.rogue ? Phaser.Math.Clamp(p1.rect.x + 80, 20, this.worldW - 20) : width / 2 + 80;
+    const p2y = this.rogue ? p1.rect.y : height / 2;
+    const p2 = this.createPlayer(1, p2x, p2y, P2_START_COLOR_INDEX);
     this.players.push(p2);
     this.players[0].label.setVisible(true);
     this.updateSpecialUI();
@@ -640,7 +971,7 @@ export class MainScene extends Phaser.Scene {
   // ビームを撃つ（持っているアイテム効果をすべて重ねて反映する）
   fireBeam(player) {
     if (player.down || this.gameOver || this.countdownActive) return;
-    const has = (t) => this.hasPower(player, t);
+    const has = (t) => this.hasEffect(player, t);
     const base = Math.atan2(player.aimDir.y, player.aimDir.x);
     // 撃つ向き：全方位 > （正面 + うしろ + よこ）。散弾はそれぞれを 3 方向に広げる
     let dirs;
@@ -663,7 +994,7 @@ export class MainScene extends Phaser.Scene {
 
   // 1 本ごとのビームの性質（アイテム効果の組み合わせ）
   beamOptions(player) {
-    const has = (t) => this.hasPower(player, t);
+    const has = (t) => this.hasEffect(player, t);
     const homing = has('homing');
     return {
       homing,
@@ -761,7 +1092,8 @@ export class MainScene extends Phaser.Scene {
       this.p2Keys.U.isDown,
     ];
     this.players.forEach((player) => {
-      const interval = this.hasPower(player, 'rapid') ? RAPID_INTERVAL : BEAM_INTERVAL;
+      // ローグライトの「ラピッド」は連射の間隔を短くする（アイテムの連射とも重なる）
+      const interval = (this.hasPower(player, 'rapid') ? RAPID_INTERVAL : BEAM_INTERVAL) * (1 - this.rogueLv('rapid') * 0.12);
       if (firingByPlayer[player.index] && time - player.lastBeamTime >= interval) {
         player.lastBeamTime = time;
         this.fireBeam(player);
@@ -777,7 +1109,12 @@ export class MainScene extends Phaser.Scene {
   // ビーム 1 本を動かす。消えたら false を返す
   updateBeam(beam, time, delta) {
     const o = beam.opts;
-    const { width, height } = this.scale;
+    // 画面（カメラに映っている範囲）を基準に、はね返り・画面外で消える
+    const v = this.view();
+    const left = v.x;
+    const top = v.y;
+    const width = v.x + v.w;
+    const height = v.y + v.h;
     beam.age += delta;
     if (o.boomerang && !beam.returning && beam.age >= BOOMERANG_TURN_TIME) beam.returning = true;
     if (beam.returning) {
@@ -794,8 +1131,8 @@ export class MainScene extends Phaser.Scene {
     beam.by += beam.vy * delta / 1000;
     // はね返り弾：画面の端で向きを反転
     if (o.bounce && beam.bounces < BOUNCE_MAX) {
-      if ((beam.bx < 0 && beam.vx < 0) || (beam.bx > width && beam.vx > 0)) { beam.vx = -beam.vx; beam.bounces += 1; }
-      if ((beam.by < 0 && beam.vy < 0) || (beam.by > height && beam.vy > 0)) { beam.vy = -beam.vy; beam.bounces += 1; }
+      if ((beam.bx < left && beam.vx < 0) || (beam.bx > width && beam.vx > 0)) { beam.vx = -beam.vx; beam.bounces += 1; }
+      if ((beam.by < top && beam.vy < 0) || (beam.by > height && beam.vy > 0)) { beam.vy = -beam.vy; beam.bounces += 1; }
     }
     const ang = Math.atan2(beam.vy, beam.vx);
     let x = beam.bx;
@@ -814,7 +1151,7 @@ export class MainScene extends Phaser.Scene {
     }
 
     const margin = o.length * o.scale + 10;
-    const out = beam.bx < -margin || beam.bx > width + margin || beam.by < -margin || beam.by > height + margin;
+    const out = beam.bx < left - margin || beam.bx > width + margin || beam.by < top - margin || beam.by > height + margin;
     // ブーメランは画面外に出ても戻ってくる（念のため 4 秒で消える）
     if ((out && !o.boomerang) || (o.boomerang && beam.age > 4000)) {
       this.killBeam(beam);
@@ -865,7 +1202,9 @@ export class MainScene extends Phaser.Scene {
     this.pfx.play(plasmaExplosion, x, y, {
       palette: EXPLODE_PALETTE, accent: EXPLODE_ACCENT, seed: Phaser.Math.Between(1, 99999),
     });
-    this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) < EXPLODE_RADIUS + e.r)
+    // ローグライトの「ばくはつ」Lv2 から爆発が大きくなる
+    const radius = EXPLODE_RADIUS * (1 + Math.max(0, this.rogueLv('bomb') - 1) * 0.2);
+    this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(x, y, e.x, e.y) < radius + e.r)
       .forEach((e) => this.defeatEnemy(e, owner));
   }
 
@@ -907,15 +1246,15 @@ export class MainScene extends Phaser.Scene {
 
   // えいせい：プレイヤーのまわりを回る玉。触れた敵を倒す
   updateSatellites(time) {
+    const orbitLv = this.rogueLv('orbit');
     this.players.forEach((p) => {
-      const active = this.hasPower(p, 'orbit');
-      if (!active) {
-        if (p.sats) { p.sats.forEach((s) => { s.fx.remove(); s.destroy(); }); p.sats = null; }
-        return;
-      }
+      // 玉の数：アイテムのえいせいは 2 個、ローグライトの「えいせい」は レベル + 1 個（多いほう）
+      const count = Math.max(this.hasPower(p, 'orbit') ? ORBIT_COUNT : 0, orbitLv > 0 ? orbitLv + 1 : 0);
+      if (p.sats && p.sats.length !== count) { p.sats.forEach((s) => { s.fx.remove(); s.destroy(); }); p.sats = null; }
+      if (count === 0) return;
       if (!p.sats) {
         // 見た目は pixelfx の plasma-shot（光の玉が尾を引いて回る）
-        p.sats = Array.from({ length: ORBIT_COUNT }, () => {
+        p.sats = Array.from({ length: count }, () => {
           const s = this.add.container(p.rect.x, p.rect.y);
           s.fx = this.pfx.play(plasmaShot, p.rect.x, p.rect.y, {
             palette: rampFrom(ITEM_TYPES.orbit.color), size: 4, seed: Phaser.Math.Between(1, 99999),
@@ -924,7 +1263,7 @@ export class MainScene extends Phaser.Scene {
         });
       }
       p.sats.forEach((s, i) => {
-        const a = time * ORBIT_SPEED + (Math.PI * 2 * i) / ORBIT_COUNT;
+        const a = time * ORBIT_SPEED + (Math.PI * 2 * i) / count;
         s.setPosition(p.rect.x + Math.cos(a) * ORBIT_RADIUS, p.rect.y + Math.sin(a) * ORBIT_RADIUS);
         s.fx.move(s.x, s.y, a + Math.PI / 2); // 回る向きに尾を引く
         this.enemies.filter((e) => !e.dead && Phaser.Math.Distance.Between(s.x, s.y, e.x, e.y) < e.r + ORBIT_SIZE)
@@ -948,14 +1287,15 @@ export class MainScene extends Phaser.Scene {
   spawnEnemy(type = this.rollEnemyType(), px = null, py = null) {
     const t = ENEMY_TYPES[type];
     const R = t.r;
-    const { width, height } = this.scale;
+    // 画面（カメラに映っている範囲）の端の外から出てくる
+    const v = this.view();
     let x = px;
     let y = py;
     if (x === null) {
       const m = R + 4;
       const side = Phaser.Math.Between(0, 3);
-      x = side === 0 ? -m : side === 1 ? width + m : Phaser.Math.Between(0, width);
-      y = side === 2 ? -m : side === 3 ? height + m : Phaser.Math.Between(0, height);
+      x = v.x + (side === 0 ? -m : side === 1 ? v.w + m : Phaser.Math.Between(0, v.w));
+      y = v.y + (side === 2 ? -m : side === 3 ? v.h + m : Phaser.Math.Between(0, v.h));
     }
 
     const outline = 0x1d1d33;
@@ -1068,6 +1408,8 @@ export class MainScene extends Phaser.Scene {
       // 必殺技でたおした分はゲージに入らない（連発防止）
       if (!enemy.bySpecial) this.addSpecial(byPlayer, 1);
     }
+    // ローグライトモード：たおすと経験値（2 人のときは 2 人で共通）
+    if (this.rogue) this.addXp(ROGUE_XP[enemy.type] || 1);
     // ときどきアイテムを落とす（21 種類からランダム）
     if (Math.random() < ITEM_DROP_CHANCE) {
       if (Math.random() < HEAL_ITEM_CHANCE) this.spawnItem(enemy.x, enemy.y, 'heal', this.rollHealAmount());
@@ -1148,7 +1490,8 @@ export class MainScene extends Phaser.Scene {
   }
 
   spawnItem(x, y, type, heal = 0) {
-    const { width, height } = this.scale;
+    const width = this.worldW;
+    const height = this.worldH;
     const ix = Phaser.Math.Clamp(x, ITEM_RADIUS + 4, width - ITEM_RADIUS - 4);
     const iy = Phaser.Math.Clamp(y, ITEM_RADIUS + 4, height - ITEM_RADIUS - 4);
     const isHeal = type === 'heal';
@@ -1377,8 +1720,18 @@ export class MainScene extends Phaser.Scene {
 
   // 背景：地上のマップ（3 × 3 のエリア。今いるエリアの背景を表示）+ ひらひら飛ぶちょうちょ
   createBackground() {
-    const key = ensureAreaTexture(this, this.area.x, this.area.y);
-    this.bgImage = this.add.image(0, 0, key).setOrigin(0).setDepth(-20);
+    if (this.rogue) {
+      // ローグライトモード：9 エリアを 1 枚のマップにつなげて並べる（端の矢印は描かない）
+      const { width, height } = this.scale;
+      for (let ay = 0; ay < WORLD_ROWS; ay += 1) {
+        for (let ax = 0; ax < WORLD_COLS; ax += 1) {
+          this.add.image(ax * width, ay * height, ensureAreaTexture(this, ax, ay, { arrows: false })).setOrigin(0).setDepth(-20);
+        }
+      }
+    } else {
+      const key = ensureAreaTexture(this, this.area.x, this.area.y);
+      this.bgImage = this.add.image(0, 0, key).setOrigin(0).setDepth(-20);
+    }
     this.butterflies = [];
     const colors = [0xffffff, 0xffe14d, 0xff9ebb, 0x9fd8ff];
     for (let i = 0; i < 5; i += 1) {
@@ -1386,6 +1739,7 @@ export class MainScene extends Phaser.Scene {
       const wingL = this.add.ellipse(-3, 0, 6, 8, color).setStrokeStyle(1, 0x1d1d33, 0.6);
       const wingR = this.add.ellipse(3, 0, 6, 8, color).setStrokeStyle(1, 0x1d1d33, 0.6);
       const b = this.add.container(Phaser.Math.Between(40, 760), Phaser.Math.Between(40, 560), [wingL, wingR]).setDepth(-5);
+      if (this.rogue) b.setScrollFactor(0); // シームレスなマップでは画面の中を飛ぶ
       b.wings = [wingL, wingR];
       b.vx = Phaser.Math.FloatBetween(-30, 30);
       b.vy = Phaser.Math.FloatBetween(-20, 20);
@@ -1507,7 +1861,7 @@ export class MainScene extends Phaser.Scene {
   showAreaName() {
     const t = this.add.text(this.scale.width / 2, 150, areaAt(this.area.x, this.area.y).name, {
       fontFamily: 'sans-serif', fontSize: '30px', fontStyle: 'bold', color: '#ffffff', stroke: '#2e5a2a', strokeThickness: 6,
-    }).setOrigin(0.5).setDepth(60).setAlpha(0);
+    }).setOrigin(0.5).setDepth(60).setAlpha(0).setScrollFactor(0);
     this.tweens.add({ targets: t, alpha: 1, y: 140, duration: 300 });
     this.tweens.add({ targets: t, alpha: 0, duration: 400, delay: 1300, onComplete: () => t.destroy() });
   }
@@ -1674,7 +2028,8 @@ export class MainScene extends Phaser.Scene {
     const now = this.time.now;
     if (now < player.skillReadyAt) return;
     const ch = player.char;
-    player.skillReadyAt = now + ch.cooldown;
+    // ローグライトの「クールダウン」でクールタイムが短くなる
+    player.skillReadyAt = now + ch.cooldown * (1 - this.rogueLv('cool') * 0.12);
     const color = PLAYER_COLORS[player.colorIndex];
     const { x, y } = player.rect;
     // 頭の上に技名（プレイヤーの色）
@@ -1701,7 +2056,7 @@ export class MainScene extends Phaser.Scene {
     this.pfx.play(manaBurst, x, y + 40, { palette });
 
     // 2. ねらう場所：近い敵から順に最大 5 体。足りなければプレイヤーのまわりにも落とす
-    const { width, height } = this.scale;
+    const v = this.view();
     const targets = this.enemies
       .filter((e) => !e.dead)
       .map((e) => ({ enemy: e, d: Phaser.Math.Distance.Between(x, y, e.x, e.y) }))
@@ -1714,8 +2069,8 @@ export class MainScene extends Phaser.Scene {
       const r = Phaser.Math.Between(90, 190);
       targets.push({
         enemy: null,
-        x: Phaser.Math.Clamp(x + Math.cos(a) * r, 40, width - 40),
-        y: Phaser.Math.Clamp(y + Math.sin(a) * r, 60, height - 40),
+        x: Phaser.Math.Clamp(x + Math.cos(a) * r, v.x + 40, v.x + v.w - 40),
+        y: Phaser.Math.Clamp(y + Math.sin(a) * r, v.y + 60, v.y + v.h - 40),
       });
     }
 
@@ -2135,6 +2490,7 @@ export class MainScene extends Phaser.Scene {
   // 必殺技の本体：画面を何度も斬り裂く斬撃で、画面上の敵を全部やっつける
   specialBlast(player) {
     const { width, height } = this.scale;
+    const v = this.view(); // 斬撃は今の画面に出す（ふつうのモードは 0, 0）
     const color = PLAYER_COLORS[player.colorIndex];
     this.cameras.main.flash(200, 255, 255, 255);
     this.cameras.main.shake(450, 0.01);
@@ -2143,18 +2499,19 @@ export class MainScene extends Phaser.Scene {
     for (let k = 0; k < 6; k += 1) {
       const angle = Phaser.Math.FloatBetween(-0.9, 0.9) + (k % 2 ? Math.PI / 2 : 0);
       this.slashLine(
-        width / 2 + Phaser.Math.Between(-160, 160), height / 2 + Phaser.Math.Between(-120, 120),
+        v.x + width / 2 + Phaser.Math.Between(-160, 160), v.y + height / 2 + Phaser.Math.Between(-120, 120),
         angle, diag * 0.6, color, k * 55,
       );
     }
     // しめの X 字（double-slash。原点は足元なので、交差点が画面の中央に来るように下にずらす）
-    [0.6, -0.6].forEach((a, k) => this.slashLine(width / 2, height / 2, a, diag * 0.7, color, 380 + k * 70));
+    [0.6, -0.6].forEach((a, k) => this.slashLine(v.x + width / 2, v.y + height / 2, a, diag * 0.7, color, 380 + k * 70));
     this.time.delayedCall(380, () => {
-      this.pfx.play(doubleSlash, width / 2 - 60, height / 2 + 100, { palette: rampFrom(color), seed: Phaser.Math.Between(1, 99999) });
+      this.pfx.play(doubleSlash, v.x + width / 2 - 60, v.y + height / 2 + 100, { palette: rampFrom(color), seed: Phaser.Math.Between(1, 99999) });
     });
     this.time.delayedCall(380, () => this.cameras.main.flash(120, 255, 255, 255));
     // 敵は 1 体ずつ斬られて、まっぷたつになってはじける
-    const targets = this.enemies.slice();
+    // 画面に映っている敵（少しはみ出ていても）を斬る
+    const targets = this.enemies.filter((e) => e.x > v.x - 40 && e.x < v.x + v.w + 40 && e.y > v.y - 40 && e.y < v.y + v.h + 40);
     targets.forEach((e, i) => {
       e.bySpecial = true;
       const delay = Math.min(480, 60 + i * 35);
@@ -2316,7 +2673,8 @@ export class MainScene extends Phaser.Scene {
       ...font, fontSize: '44px', fontStyle: 'bold', color: '#ffe27a', stroke: '#0b1030', strokeThickness: 6,
     }).setOrigin(0.5).setDepth(301).setAlpha(0);
     const scores = this.players.map((p) => (this.players.length > 1 ? `${p.index + 1}P: ${p.score}` : `${p.score}`));
-    const playTime = this.endless ? `　あそんだ時間 ${this.formatTime(this.elapsed)}` : '';
+    const playTime = (this.endless ? `　あそんだ時間 ${this.formatTime(this.elapsed)}` : '')
+      + (this.rogue ? `　Lv ${this.level}` : '');
     const result = this.add.text(width / 2, height / 2 + 15, `たおした敵　${scores.join('　')}${playTime}`, {
       ...font, fontSize: '22px', color: '#ffe27a',
     }).setOrigin(0.5).setDepth(301).setAlpha(0);
@@ -2340,7 +2698,7 @@ export class MainScene extends Phaser.Scene {
       const restart = () => {
         if (leaving) return;
         leaving = true;
-        this.scene.restart({ endless: this.endless, chars: this.charIds }); // 同じモードでもう一度
+        this.scene.restart({ endless: this.endless, rogue: this.rogue, chars: this.charIds }); // 同じモードでもう一度
       };
       const toTitle = () => {
         if (leaving) return;
@@ -2410,6 +2768,11 @@ export class MainScene extends Phaser.Scene {
   }
 
   update(time, delta) {
+    if (this.levelUpActive) {
+      // レベルアップでスキルをえらんでいる間はゲームが止まる
+      this.updateBackground(delta);
+      return;
+    }
     if (this.gameOver) {
       // ゲームオーバー中は背景だけ動かす
       this.updateBackground(delta);
@@ -2426,6 +2789,10 @@ export class MainScene extends Phaser.Scene {
       return;
     }
     // のこり時間（必殺技の演出中は止める）。0 になったら TIME UP。時間無制限モードでは時間切れなし
+    if (this.rogue && this.pendingLevelUps > 0 && !this.cutinActive) {
+      this.openLevelUp();
+      return;
+    }
     if (this.endless) {
       if (!this.cutinActive) this.elapsed += delta;
     } else if (!this.cutinActive) {
@@ -2458,8 +2825,16 @@ export class MainScene extends Phaser.Scene {
       player.dash = dash;
       player.moveX = vx;
       player.moveY = vy;
-      const speed = dash ? PLAYER_DASH_SPEED : PLAYER_SPEED;
+      // ローグライトの「はやあし」で速くなる
+      const speed = (dash ? PLAYER_DASH_SPEED : PLAYER_SPEED) * (1 + this.rogueLv('speed') * 0.1);
       const velocity = new Phaser.Math.Vector2(vx, vy).normalize().scale(speed);
+      if (this.rogue && this.players.length > 1) {
+        // 2 人のときは画面（カメラの範囲）の外へは出られない
+        const v = this.view();
+        const pad = PLAYER_SIZE / 2 + 4;
+        if ((player.rect.x < v.x + pad && velocity.x < 0) || (player.rect.x > v.x + v.w - pad && velocity.x > 0)) velocity.x = 0;
+        if ((player.rect.y < v.y + pad && velocity.y < 0) || (player.rect.y > v.y + v.h - pad && velocity.y > 0)) velocity.y = 0;
+      }
       if (time < player.dashUntil) {
         // いぬの突進中：向きは固定でまっすぐ進み、触れた敵をはねとばす
         velocity.copy(player.dashDir).scale(DASH_SPEED);
@@ -2476,6 +2851,7 @@ export class MainScene extends Phaser.Scene {
     this.updateItems(time, delta);
     this.updateBackground(delta);
     this.updateSpecialUI(time);
-    if (!this.cutinActive) this.checkAreaExit();
+    if (this.rogue) this.updateRogue(time, delta);
+    else if (!this.cutinActive) this.checkAreaExit();
   }
 }

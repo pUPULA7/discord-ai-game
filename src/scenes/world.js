@@ -51,17 +51,18 @@ function seeded(seed) {
 const PATH_W = 76; // 道の幅
 
 // エリアの背景テクスチャを作る（まだ無ければ）。キーを返す
-export function ensureAreaTexture(scene, ax, ay) {
-  const key = areaTextureKey(ax, ay);
+// arrows: false のときは端の矢印を描かない（ローグライトモードのシームレスなマップ用。キーは `area-<x>-<y>-s`）
+export function ensureAreaTexture(scene, ax, ay, { arrows = true } = {}) {
+  const key = areaTextureKey(ax, ay) + (arrows ? '' : '-s');
   if (scene.textures.exists(key)) return key;
   const { width: w, height: h } = scene.scale;
   const tex = scene.textures.createCanvas(key, w, h);
-  drawArea(tex.getContext(), ax, ay, w, h);
+  drawArea(tex.getContext(), ax, ay, w, h, arrows);
   tex.refresh();
   return key;
 }
 
-function drawArea(ctx, ax, ay, w, h) {
+function drawArea(ctx, ax, ay, w, h, arrows = true) {
   const area = AREAS[ay][ax];
   const rnd = seeded((ax + 1) * 7919 + (ay + 1) * 104729);
   const R = (a, b) => a + rnd() * (b - a);
@@ -291,7 +292,8 @@ function drawArea(ctx, ax, ay, w, h) {
       else fence(...line);
     });
 
-  // となりのエリアがある方向の端に矢印
+  // となりのエリアがある方向の端に矢印（シームレスなマップでは描かない）
+  if (!arrows) return;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
   const arrow = (x, y, dx, dy) => {
     ctx.beginPath();

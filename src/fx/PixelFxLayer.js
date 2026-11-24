@@ -12,6 +12,7 @@ import { createFrame, clearFrame, createFx, composite } from 'pixelfx';
 // - 再生が終わった one-shot は自動で消える。ループするエフェクトは返り値の stop() で止める
 // - 返り値の move(x, y, angle) で再生中のエフェクトを動かせる（弾など）。set({ palette }) で色も変えられる
 // - 毎フレームの更新はシーンの update イベントで自動。シーン終了時に片付ける
+// - カメラがスクロールしても（ローグライトモードのシームレスなマップ）、エフェクトはゲーム（ワールド）座標の位置に出る
 export const PIXEL_SCALE = 2;
 
 let layerCount = 0;
@@ -31,7 +32,11 @@ export class PixelFxLayer {
     this.texture.setFilter(Phaser.Textures.FilterMode.NEAREST);
     this.ctx = this.texture.getContext();
     this.imageData = this.ctx.createImageData(this.w, this.h);
-    this.image = scene.add.image(0, 0, this.key).setOrigin(0).setScale(scale).setDepth(depth);
+    // レイヤーの絵は画面に固定し、カメラのスクロール分だけエフェクトの原点をずらして描く
+    this.image = scene.add.image(0, 0, this.key).setOrigin(0).setScale(scale).setDepth(depth).setScrollFactor(0);
+    this.cam = scene.cameras.main;
+    this.camDX = 0; // カメラのスクロール（ドット単位）
+    this.camDY = 0;
 
     this.onUpdate = (_time, delta) => this.update(delta / 1000);
     scene.events.on('update', this.onUpdate);
@@ -40,10 +45,12 @@ export class PixelFxLayer {
 
   // エフェクトを再生する。返り値の stop() でループを止められる（0.3 秒でフェードアウト）
   play(mod, x, y, opts = {}) {
-    const fx = createFx(mod, { ...opts, x: Math.round(x / this.scale), y: Math.round(y / this.scale) });
-    const entry = { fx, behind: !!opts.behind };
+    this.syncCamera();
+    const fx = createFx(mod, { ...opts, x: Math.round(x / this.scale) - this.camDX, y: Math.round(y / this.scale) - this.camDY });
+    const entry = { fx, behind: !!opts.behind, wx: x, wy: y };
     this.effects.push(entry);
     const scale = this.scale;
+    const layer = this;
     return {
       stop: () => fx.stop(),
       // フェードせずにすぐ消す
@@ -51,8 +58,10 @@ export class PixelFxLayer {
       get done() { return fx.done(); },
       // 弾のように動くエフェクト用：原点（ゲーム座標）と向き（ラジアン）を動かす
       move(nx, ny, angle = fx.options.angle) {
-        fx.options.x = Math.round(nx / scale);
-        fx.options.y = Math.round(ny / scale);
+        entry.wx = nx;
+        entry.wy = ny;
+        fx.options.x = Math.round(nx / scale) - layer.camDX;
+        fx.options.y = Math.round(ny / scale) - layer.camDY;
         fx.options.angle = angle;
       },
       // 再生中にオプション（palette など）を変える
@@ -60,7 +69,27 @@ export class PixelFxLayer {
     };
   }
 
+  // カメラのスクロール量を読み、レイヤーの絵の位置（1 ドット未満のずれ）を合わせる
+  syncCamera() {
+    const sx = this.cam ? this.cam.scrollX : 0;
+    const sy = this.cam ? this.cam.scrollY : 0;
+    this.camDX = Math.round(sx / this.scale);
+    this.camDY = Math.round(sy / this.scale);
+    this.image.setPosition(this.camDX * this.scale - sx, this.camDY * this.scale - sy);
+  }
+
   update(dt) {
+    const oldDX = this.camDX;
+    const oldDY = this.camDY;
+    this.syncCamera();
+    if (oldDX !== this.camDX || oldDY !== this.camDY) {
+      // カメラが動いたら、すべてのエフェクトの原点をワールド座標から計算し直す
+      this.effects.forEach((e) => {
+        e.fx.options.x = Math.round(e.wx / this.scale) - this.camDX;
+        e.fx.options.y = Math.round(e.wy / this.scale) - this.camDY;
+      });
+      this.dirty = true;
+    }
     if (this.effects.length === 0) {
       // 何も再生していないときは描き直さない（最後に 1 回だけ消す）
       if (this.dirty) this.render();

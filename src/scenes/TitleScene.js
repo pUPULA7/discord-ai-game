@@ -57,15 +57,15 @@ export class TitleScene extends Phaser.Scene {
       fontFamily: 'sans-serif', fontSize: '22px', fontStyle: 'bold', color: '#ffffff', stroke: '#2e5a2a', strokeThickness: 5,
     }).setOrigin(0.5);
 
-    // モードのボタン（15 秒モード / 時間無制限モード）
+    // モードのボタン（15 秒モード / 時間無制限モード / ローグライトモード）
     const makeButton = (y, label, sub, color, hover, onPress) => {
-      const btn = this.add.rectangle(width / 2, y, 300, 62, color)
+      const btn = this.add.rectangle(width / 2, y, 320, 54, color)
         .setStrokeStyle(4, 0xffffff).setInteractive({ useHandCursor: true });
       const text = this.add.text(width / 2, y - 8, label, {
-        fontFamily: 'sans-serif', fontSize: '28px', fontStyle: 'bold', color: '#ffffff',
+        fontFamily: 'sans-serif', fontSize: '25px', fontStyle: 'bold', color: '#ffffff',
         stroke: '#33203a', strokeThickness: 5,
       }).setOrigin(0.5);
-      const subText = this.add.text(width / 2, y + 20, sub, {
+      const subText = this.add.text(width / 2, y + 16, sub, {
         fontFamily: 'sans-serif', fontSize: '13px', color: '#ffffff', stroke: '#33203a', strokeThickness: 3,
       }).setOrigin(0.5);
       this.tweens.add({ targets: [btn, text, subText], scale: 1.04, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.InOut' });
@@ -73,26 +73,29 @@ export class TitleScene extends Phaser.Scene {
       btn.on('pointerout', () => btn.setFillStyle(color));
       btn.on('pointerdown', onPress);
     };
-    makeButton(405, 'START（15 秒）', '15 秒でどれだけ敵をたおせるか！', 0xff77a8, 0xff99c0,
+    makeButton(394, 'START（15 秒）', '15 秒でどれだけ敵をたおせるか！', 0xff77a8, 0xff99c0,
       () => this.startGame(false));
-    makeButton(480, '時間無制限', '時間切れなし・体力がなくなるまで遊べる', 0x3fae5a, 0x5cc977,
+    makeButton(456, '時間無制限', '時間切れなし・体力がなくなるまで遊べる', 0x3fae5a, 0x5cc977,
       () => this.startGame(true));
+    makeButton(518, 'ローグライト', 'レベルアップでスキルをえらぶ・広いマップを冒険', 0x8a5cd6, 0xa47ce8,
+      () => this.startGame(true, true));
 
-    this.add.text(width / 2, height - 28, 'キャラ: 1P は ← → / 1〜4　2P は J L（クリックでも）　Enter: 15 秒　M: 時間無制限', {
+    this.add.text(width / 2, height - 22, 'キャラ: 1P は ← → / 1〜4　2P は J L（クリックでも）　Enter: 15 秒　M: 時間無制限　G: ローグライト', {
       fontFamily: 'sans-serif', fontSize: '14px', color: '#ffffff', stroke: '#2e5a2a', strokeThickness: 4,
     }).setOrigin(0.5);
 
     this.input.keyboard.on('keydown-ENTER', () => this.startGame(false));
     this.input.keyboard.on('keydown-M', () => this.startGame(true));
+    this.input.keyboard.on('keydown-G', () => this.startGame(true, true));
   }
 
-  // 画面を切り替えて MainScene を始める（endless = true で時間無制限モード）
-  startGame(endless) {
+  // 画面を切り替えて MainScene を始める（endless = true で時間無制限モード、rogue = true でローグライトモード）
+  startGame(endless, rogue = false) {
     if (this.starting) return;
     this.starting = true;
     this.cameras.main.fadeOut(300, 0, 0, 0);
     this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => {
-      this.scene.start('MainScene', { endless, chars: this.picks.map((i) => CHARACTERS[i].id) });
+      this.scene.start('MainScene', { endless, rogue, chars: this.picks.map((i) => CHARACTERS[i].id) });
     });
   }
 
