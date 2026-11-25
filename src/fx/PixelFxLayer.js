@@ -8,7 +8,7 @@ import { createFrame, clearFrame, createFx, composite } from 'pixelfx';
 //   this.pfx.play(burst, x, y, { palette: rampFrom(0xff004d) }); // ゲーム座標で再生
 //
 // - エフェクトは 1/SCALE の解像度（ドット絵）で描き、SCALE 倍に拡大して表示する
-// - x, y はエフェクトの「原点」（多くは足元・地面）。ゲーム座標（800 × 600）で渡す
+// - x, y はエフェクトの「原点」（多くは足元・地面）。ゲーム座標（ワールド座標）で渡す。カメラのスクロールにも対応
 // - 再生が終わった one-shot は自動で消える。ループするエフェクトは返り値の stop() で止める
 // - 返り値の move(x, y, angle) で再生中のエフェクトを動かせる（弾など）。set({ palette }) で色も変えられる
 // - 毎フレームの更新はシーンの update イベントで自動。シーン終了時に片付ける
@@ -20,8 +20,9 @@ export class PixelFxLayer {
   constructor(scene, { depth = 13, scale = PIXEL_SCALE } = {}) {
     this.scene = scene;
     this.scale = scale;
-    this.w = Math.ceil(scene.scale.width / scale);
-    this.h = Math.ceil(scene.scale.height / scale);
+    // カメラがスクロールしても画面をおおえるよう 1 ドットずつ大きめに
+    this.w = Math.ceil(scene.scale.width / scale) + 1;
+    this.h = Math.ceil(scene.scale.height / scale) + 1;
     this.frame = createFrame(this.w, this.h);
     this.effects = [];
     this.dirty = false;
@@ -72,6 +73,13 @@ export class PixelFxLayer {
   }
 
   render() {
+    // カメラがスクロールするマップ（ローグライト）では、今見えている範囲に合わせて描く
+    const cam = this.scene.cameras.main;
+    const ox = Math.floor(cam.scrollX / this.scale);
+    const oy = Math.floor(cam.scrollY / this.scale);
+    this.frame.ox = ox;
+    this.frame.oy = oy;
+    this.image.setPosition(ox * this.scale, oy * this.scale);
     clearFrame(this.frame);
     for (const layer of ['back', 'front']) this.effects.forEach((e) => e.fx.draw(this.frame, layer));
     composite(this.frame, this.imageData.data, null); // 背景は透明のまま

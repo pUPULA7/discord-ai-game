@@ -7,7 +7,8 @@ const config = {
   parent: 'game',
   width: 800,
   height: 600,
-  backgroundColor: '#74c35a',
+  backgroundColor: '#1c1533',
+  roundPixels: true,
   physics: {
     default: 'arcade',
     arcade: { debug: false },
@@ -19,4 +20,14 @@ const config = {
   scene: [TitleScene, MainScene], // 最初はタイトル画面
 };
 
-new Phaser.Game(config);
+// ドットのフォント（DotGothic16）を読み込んでから始める（読み込めなくても 1.5 秒で始める）
+function startGame() {
+  new Phaser.Game(config);
+}
+const fontReady = document.fonts && document.fonts.load
+  ? Promise.race([
+    document.fonts.load('16px "DotGothic16"'),
+    new Promise((resolve) => { setTimeout(resolve, 1500); }),
+  ])
+  : Promise.resolve();
+fontReady.catch(() => {}).then(startGame);

@@ -32,9 +32,12 @@ export function areaAt(x, y) {
   return AREAS[y][x];
 }
 
-export function areaTextureKey(x, y) {
-  return `area-${x}-${y}`;
+export function areaTextureKey(x, y, seamless = false) {
+  return `area-${x}-${y}${seamless ? '-s' : ''}`;
 }
+
+// 背景は半分の解像度で描いて 2 倍に拡大する（ドット絵っぽく）
+export const BG_SCALE = 2;
 
 // 決まった並びの乱数（エリアごとに毎回同じ見た目にする）
 function seeded(seed) {
@@ -51,17 +54,42 @@ function seeded(seed) {
 const PATH_W = 76; // 道の幅
 
 // エリアの背景テクスチャを作る（まだ無ければ）。キーを返す
-export function ensureAreaTexture(scene, ax, ay) {
-  const key = areaTextureKey(ax, ay);
+// seamless = true（ローグライトのつながったマップ）のときは、エリアの境目の矢印を描かない
+// 表示するときは setScale(BG_SCALE) で 2 倍にする
+export function ensureAreaTexture(scene, ax, ay, seamless = false) {
+  const key = areaTextureKey(ax, ay, seamless);
   if (scene.textures.exists(key)) return key;
   const { width: w, height: h } = scene.scale;
-  const tex = scene.textures.createCanvas(key, w, h);
-  drawArea(tex.getContext(), ax, ay, w, h);
+  const tex = scene.textures.createCanvas(key, w / BG_SCALE, h / BG_SCALE);
+  const ctx = tex.getContext();
+  ctx.save();
+  ctx.scale(1 / BG_SCALE, 1 / BG_SCALE);
+  drawArea(ctx, ax, ay, w, h, seamless);
+  ctx.restore();
+  gradeDusk(ctx, w / BG_SCALE, h / BG_SCALE);
+  tex.setFilter(1); // NEAREST（拡大してもぼかさない）
   tex.refresh();
   return key;
 }
 
-function drawArea(ctx, ax, ay, w, h) {
+// 夕暮れの色味（エフェクトの光が映えるよう、少し暗く・青むらさき寄りに）+ ドットの色数を少し減らす
+function gradeDusk(ctx, w, h) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i]; const g = d[i + 1]; const b = d[i + 2];
+    // 少し暗く、影を青むらさきに寄せる
+    let nr = r * 0.78 + 10;
+    let ng = g * 0.76 + 6;
+    let nb = b * 0.7 + 34;
+    // 8 段階ずつに丸める（ドット絵の色の段差）
+    nr = Math.round(nr / 8) * 8; ng = Math.round(ng / 8) * 8; nb = Math.round(nb / 8) * 8;
+    d[i] = nr; d[i + 1] = ng; d[i + 2] = nb;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function drawArea(ctx, ax, ay, w, h, seamless = false) {
   const area = AREAS[ay][ax];
   const rnd = seeded((ax + 1) * 7919 + (ay + 1) * 104729);
   const R = (a, b) => a + rnd() * (b - a);
@@ -291,7 +319,8 @@ function drawArea(ctx, ax, ay, w, h) {
       else fence(...line);
     });
 
-  // となりのエリアがある方向の端に矢印
+  // となりのエリアがある方向の端に矢印（つながったマップでは出さない）
+  if (seamless) return;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
   const arrow = (x, y, dx, dy) => {
     ctx.beginPath();
